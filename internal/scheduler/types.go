@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/EziosWJ/EdgeLink/internal/diagnostics"
 	"github.com/EziosWJ/EdgeLink/internal/modbus"
 	"github.com/EziosWJ/EdgeLink/internal/transport"
 )
@@ -75,6 +76,18 @@ type ChannelConfig struct {
 	Conn    transport.Conn
 	Timing  *Timing // Nil uses DefaultTiming.
 	Devices []DeviceConfig
+	// Diagnostics may be shared across channels. Nil creates a default ring
+	// for this channel, available through ChannelManager.Diagnostics.
+	Diagnostics *diagnostics.RingBuffer
+}
+
+// Diagnostics returns the diagnostic history for an existing channel.
+func (m *ChannelManager) Diagnostics(channelID string) (*diagnostics.RingBuffer, bool) {
+	w := m.channels[channelID]
+	if w == nil {
+		return nil, false
+	}
+	return w.diagnostics, true
 }
 
 type Timing struct {

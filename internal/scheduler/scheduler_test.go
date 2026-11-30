@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EziosWJ/EdgeLink/internal/diagnostics"
 	"github.com/EziosWJ/EdgeLink/internal/modbus"
 	"github.com/EziosWJ/EdgeLink/internal/scheduler"
 	"github.com/EziosWJ/EdgeLink/internal/transport"
@@ -31,6 +32,7 @@ type gateConn struct {
 	finished  chan time.Time
 	started   chan *transaction
 	openErr   func() error
+	flushErr  func() error
 }
 
 func newConn() *gateConn {
@@ -51,6 +53,9 @@ func (c *gateConn) Close() error { c.open = false; return nil }
 func (c *gateConn) IsOpen() bool { return c.open }
 func (c *gateConn) FlushInput() error {
 	c.timeoutAt = time.Time{}
+	if c.flushErr != nil {
+		return c.flushErr()
+	}
 	return nil
 }
 
@@ -503,5 +508,96 @@ func TestDisconnectedChannelBacksOffWithoutBlockingAnother(t *testing.T) {
 	stats, _ = m.ChannelStats("broken")
 	if !stats.Connected {
 		t.Fatal("channel status did not recover")
+	}
+}
+
+func TestDiagnosticsCountUnsentAttemptsWithoutTXFrames(t *testing.T) {
+	conn := newConn()
+	flushes := 0
+	conn.flushErr = func() error {
+		flushes++
+		if flushes == 2 {
+			return io.EOF
+		}
+		return nil
+	}
+	timing := timingForTest()
+	timing.ReconnectBackoffMin = time.Millisecond
+	ring := diagnostics.NewRingBuffer(0)
+	m := start(t, scheduler.ChannelConfig{ID: "ch", Conn: conn, Timing: &timing, Diagnostics: ring})
+	first := submit(t, m, control("ch", 1))
+	await(t, conn.started).reply <- 0
+	sent := await(t, first)
+	if sent.Err != nil {
+		t.Fatal(sent.Err)
+	}
+	var failed [2]time.Duration
+
+	for i, failure := range []string{"flush", "write"} {
+		result := submit(t, m, control("ch", 1))
+		if failure == "write" {
+			await(t, conn.started).reply <- 254
+		}
+		got := await(t, result)
+		if !errors.Is(got.Err, io.EOF) || len(got.RawTX) == 0 || got.Duration <= 0 {
+			t.Fatalf("%s failure: %+v", failure, got)
+		}
+		failed[i] = got.Duration
+		if frames := ring.Query(diagnostics.Filter{}); len(frames) != 2 {
+			t.Fatalf("%s failure produced diagnostic frames: %+v", failure, frames)
+		}
+		if failure == "flush" && len(conn.started) != 0 {
+			t.Fatal("write was called after the flush failed")
+		}
+	}
+	want := diagnostics.ChannelStats{
+		Attempts: 3, Successes: 1, IOErrors: 2, SuccessRate: 1.0 / 3,
+		MinDuration:     min(sent.Duration, failed[0], failed[1]),
+		MaxDuration:     max(sent.Duration, failed[0], failed[1]),
+		AverageDuration: (sent.Duration + failed[0] + failed[1]) / 3,
+	}
+	if got := ring.ChannelStats("ch"); got != want {
+		t.Fatalf("diagnostic statistics for failed sends = %+v, want %+v", got, want)
+	}
+}
+
+func TestDiagnosticsProgressWithUnreadResultsAndRetainedSnapshot(t *testing.T) {
+	conn := newConn()
+	timing := timingForTest()
+	m := start(t, scheduler.ChannelConfig{ID: "ch", Conn: conn, Timing: &timing})
+	ring, ok := m.Diagnostics("ch")
+	if !ok {
+		t.Fatal("channel has no default diagnostic history")
+	}
+	first := submit(t, m, control("ch", 1))
+	await(t, conn.started).reply <- 0
+	if err := await(t, first).Err; err != nil {
+		t.Fatal(err)
+	}
+	// Retain the snapshot and leave the next job's result unread while the
+	// worker finishes two more jobs.
+	snapshot := ring.Query(diagnostics.Filter{})
+	unread := control("ch", 2)
+	unread.ResultCh = make(chan modbus.TransactionResult)
+	if err := m.Submit(t.Context(), unread); err != nil {
+		t.Fatal(err)
+	}
+	last := submit(t, m, control("ch", 3))
+	for _, address := range []byte{2, 3} {
+		tx := await(t, conn.started)
+		if tx.address != address {
+			t.Fatalf("sent address %d, want %d", tx.address, address)
+		}
+		tx.reply <- 0
+	}
+	if err := await(t, last).Err; err != nil {
+		t.Fatal(err)
+	}
+	frames := ring.Query(diagnostics.Filter{})
+	if len(snapshot) != 2 || len(frames) != 6 || snapshot[0] != frames[0] || snapshot[1] != frames[1] {
+		t.Fatalf("held snapshot = %+v, latest frames = %+v", snapshot, frames)
+	}
+	if got := ring.ChannelStats("ch"); got.Attempts != 3 || got.Successes != 3 || got.SuccessRate != 1 {
+		t.Fatalf("diagnostic stats with an unread job result: %+v", got)
 	}
 }

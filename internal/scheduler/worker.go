@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/EziosWJ/EdgeLink/internal/diagnostics"
 	"github.com/EziosWJ/EdgeLink/internal/modbus"
 	"github.com/EziosWJ/EdgeLink/internal/transport"
 )
@@ -27,6 +28,7 @@ type taskState struct {
 type linkConn struct {
 	transport.Conn
 	failed bool
+	wrote  bool // The transport confirmed a complete write for this attempt.
 }
 
 func (c *linkConn) FlushInput() error {
@@ -34,7 +36,9 @@ func (c *linkConn) FlushInput() error {
 }
 
 func (c *linkConn) Write(ctx context.Context, data []byte, timeout time.Duration) error {
-	return c.record(c.Conn.Write(ctx, data, timeout))
+	err := c.Conn.Write(ctx, data, timeout)
+	c.wrote = err == nil
+	return c.record(err)
 }
 
 func (c *linkConn) Read(data []byte, deadline time.Time) (int, error) {
@@ -52,11 +56,12 @@ func (c *linkConn) record(err error) error {
 }
 
 type worker struct {
-	ctx      context.Context
-	conn     *linkConn
-	executor *modbus.Executor
-	timing   Timing
-	wake     chan struct{}
+	ctx         context.Context
+	conn        *linkConn
+	executor    *modbus.Executor
+	diagnostics *diagnostics.RingBuffer
+	timing      Timing
+	wake        chan struct{}
 
 	mu         sync.Mutex
 	queue      jobQueue
@@ -83,15 +88,20 @@ func newWorker(ctx context.Context, cfg ChannelConfig) (*worker, error) {
 		return nil, fmt.Errorf("invalid timing")
 	}
 	conn := &linkConn{Conn: cfg.Conn}
+	ring := cfg.Diagnostics
+	if ring == nil {
+		ring = diagnostics.NewRingBuffer(0)
+	}
 	w := &worker{
-		ctx:        ctx,
-		conn:       conn,
-		executor:   modbus.NewExecutor(conn),
-		timing:     timing,
-		wake:       make(chan struct{}, 1),
-		tasks:      make(map[taskKey]*taskState),
-		deviceByID: make(map[string]*deviceState, len(cfg.Devices)),
-		backoff:    timing.ReconnectBackoffMin,
+		ctx:         ctx,
+		conn:        conn,
+		executor:    modbus.NewExecutor(conn),
+		diagnostics: ring,
+		timing:      timing,
+		wake:        make(chan struct{}, 1),
+		tasks:       make(map[taskKey]*taskState),
+		deviceByID:  make(map[string]*deviceState, len(cfg.Devices)),
+		backoff:     timing.ReconnectBackoffMin,
 	}
 	now := time.Now()
 	for _, device := range cfg.Devices {
@@ -354,6 +364,7 @@ func (w *worker) execute(req SubmitRequest) {
 			break
 		}
 		w.conn.failed = false
+		w.conn.wrote = false
 		result = w.executor.Execute(w.ctx, req.Request, timeout)
 		if w.conn.failed && w.conn.Mode() == transport.ModeRTU {
 			_ = w.conn.Close()
@@ -361,6 +372,7 @@ func (w *worker) execute(req SubmitRequest) {
 		attempted = true
 		now := time.Now()
 		w.nextTx = now.Add(w.timing.InterTxGap)
+		w.recordAttempt(req, result, now)
 		connected := w.conn.IsOpen()
 		if !connected {
 			w.deferReconnect(now)
@@ -389,6 +401,21 @@ func (w *worker) execute(req SubmitRequest) {
 	}
 	w.mu.Unlock()
 	deliver(req, result)
+}
+
+func (w *worker) recordAttempt(req SubmitRequest, result modbus.TransactionResult, now time.Time) {
+	attempt := diagnostics.Attempt{
+		Timestamp: now, ChannelID: req.ChannelID, DeviceID: req.DeviceID, TaskID: req.TaskID,
+		Mode: string(w.conn.Mode()), RX: result.RawRX, Duration: result.Duration,
+		Result: diagnostics.Result(result.Status()),
+	}
+	if w.conn.wrote {
+		attempt.TX = result.RawTX
+	}
+	if result.Err != nil {
+		attempt.ErrorMsg = result.Err.Error()
+	}
+	w.diagnostics.Record(attempt)
 }
 
 func (w *worker) shutdown() {
