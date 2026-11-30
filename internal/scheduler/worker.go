@@ -1,0 +1,409 @@
+package scheduler
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/EziosWJ/EdgeLink/internal/modbus"
+	"github.com/EziosWJ/EdgeLink/internal/transport"
+)
+
+type taskKey struct{ device, task string }
+
+type taskState struct {
+	device   *deviceState
+	request  SubmitRequest
+	interval time.Duration
+	enabled  bool
+	due      time.Time
+}
+
+// linkConn identifies hard serial I/O errors that leave the T03 serial
+// handle open. Protocol validation errors never pass through these methods.
+type linkConn struct {
+	transport.Conn
+	failed bool
+}
+
+func (c *linkConn) FlushInput() error {
+	return c.record(c.Conn.FlushInput())
+}
+
+func (c *linkConn) Write(ctx context.Context, data []byte, timeout time.Duration) error {
+	return c.record(c.Conn.Write(ctx, data, timeout))
+}
+
+func (c *linkConn) Read(data []byte, deadline time.Time) (int, error) {
+	n, err := c.Conn.Read(data, deadline)
+	return n, c.record(err)
+}
+
+func (c *linkConn) record(err error) error {
+	var timeout interface{ Timeout() bool }
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, os.ErrDeadlineExceeded) &&
+		!(errors.As(err, &timeout) && timeout.Timeout()) {
+		c.failed = true
+	}
+	return err
+}
+
+type worker struct {
+	ctx      context.Context
+	conn     *linkConn
+	executor *modbus.Executor
+	timing   Timing
+	wake     chan struct{}
+
+	mu         sync.Mutex
+	queue      jobQueue
+	metrics    ChannelMetrics
+	tasks      map[taskKey]*taskState
+	devices    []*deviceState
+	deviceByID map[string]*deviceState
+	highRun    int
+
+	// Only the worker goroutine touches connection and transaction timing.
+	nextTx      time.Time
+	nextConnect time.Time
+	backoff     time.Duration
+}
+
+func newWorker(ctx context.Context, cfg ChannelConfig) (*worker, error) {
+	timing := DefaultTiming()
+	if cfg.Timing != nil {
+		timing = *cfg.Timing
+	}
+	if timing.InterTxGap < 0 || timing.TransactionTimeout <= 0 || timing.ReadRetries < 0 || timing.ReadRetries > 5 ||
+		timing.OfflineFailThreshold <= 0 || timing.OfflineProbeInterval <= 0 ||
+		timing.ReconnectBackoffMin <= 0 || timing.ReconnectBackoffMax < timing.ReconnectBackoffMin {
+		return nil, fmt.Errorf("invalid timing")
+	}
+	conn := &linkConn{Conn: cfg.Conn}
+	w := &worker{
+		ctx:        ctx,
+		conn:       conn,
+		executor:   modbus.NewExecutor(conn),
+		timing:     timing,
+		wake:       make(chan struct{}, 1),
+		tasks:      make(map[taskKey]*taskState),
+		deviceByID: make(map[string]*deviceState, len(cfg.Devices)),
+		backoff:    timing.ReconnectBackoffMin,
+	}
+	now := time.Now()
+	for _, device := range cfg.Devices {
+		if device.ID == "" || w.deviceByID[device.ID] != nil {
+			return nil, fmt.Errorf("missing or duplicate device ID %q", device.ID)
+		}
+		d := &deviceState{id: device.ID, health: DeviceHealth{State: Online}}
+		w.devices = append(w.devices, d)
+		w.deviceByID[d.id] = d
+		for _, cfgTask := range device.Tasks {
+			key := taskKey{d.id, cfgTask.ID}
+			if cfgTask.ID == "" || w.tasks[key] != nil || cfgTask.Interval < 0 || cfgTask.Timeout < 0 ||
+				!isRead(cfgTask.Request.Function) {
+				return nil, fmt.Errorf("invalid or duplicate task %q for device %q", cfgTask.ID, d.id)
+			}
+			if _, err := modbus.EncodePDU(cfgTask.Request); err != nil {
+				return nil, fmt.Errorf("task %q for device %q: %w", cfgTask.ID, d.id, err)
+			}
+			task := &taskState{
+				device: d,
+				request: SubmitRequest{
+					ChannelID: cfg.ID, DeviceID: d.id, TaskID: cfgTask.ID,
+					Kind: JobPoll, Priority: PriorityEvent, Request: cfgTask.Request,
+					Timeout: cfgTask.Timeout, ResultCh: cfgTask.ResultCh,
+				},
+				interval: cfgTask.Interval, enabled: cfgTask.Enabled, due: now,
+			}
+			d.tasks = append(d.tasks, task)
+			w.tasks[key] = task
+		}
+	}
+	return w, nil
+}
+
+func (w *worker) signal() {
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (w *worker) enqueue(ctx context.Context, req SubmitRequest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
+	if req.Kind == JobPoll {
+		if d := w.deviceByID[req.DeviceID]; d != nil && !d.available() {
+			return ErrDeviceOffline
+		}
+		if task := w.tasks[taskKey{req.DeviceID, req.TaskID}]; task != nil && !task.enabled {
+			return ErrTaskDisabled
+		}
+	}
+	if !w.queue.push(queuedJob{request: req, added: time.Now()}) {
+		if req.Priority == PriorityNormal || req.Priority == PriorityEvent {
+			w.metrics.Dropped++
+		}
+		return ErrQueueFull
+	}
+	w.signal()
+	return nil
+}
+
+func (w *worker) setTaskEnabled(key taskKey, enabled bool) error {
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
+	task := w.tasks[key]
+	if task == nil {
+		return ErrUnknownTask
+	}
+	if task.enabled == enabled {
+		return nil
+	}
+	task.enabled = enabled
+	if enabled {
+		task.due = time.Now()
+	} else {
+		w.discardPolls(key.device, key.task, ErrTaskDisabled)
+	}
+	w.signal()
+	return nil
+}
+
+func (w *worker) discardPolls(device, task string, err error) {
+	for i := 0; i < w.queue.size; {
+		req := w.queue.jobs[i].request
+		if req.Kind == JobPoll && req.DeviceID == device && (task == "" || req.TaskID == task) {
+			deliver(w.queue.take(i), modbus.TransactionResult{Err: err})
+		} else {
+			i++
+		}
+	}
+}
+
+// scheduled finds the earliest eligible periodic read and probe. Deadlines
+// live on configured tasks, so missed periods never accumulate queue entries.
+func (w *worker) scheduled(now time.Time) (poll, probe *taskState, next time.Time) {
+	for _, d := range w.devices {
+		if !d.available() {
+			for _, task := range d.tasks {
+				if !task.enabled {
+					continue
+				}
+				if d.nextProbe.After(now) {
+					next = earlier(next, d.nextProbe)
+				} else if probe == nil || d.nextProbe.Before(probe.device.nextProbe) {
+					probe = task
+				}
+				break
+			}
+			continue
+		}
+		for _, task := range d.tasks {
+			if !task.enabled || task.interval == 0 {
+				continue
+			}
+			if task.due.After(now) {
+				next = earlier(next, task.due)
+			} else if poll == nil || task.due.Before(poll.due) {
+				poll = task
+			}
+		}
+	}
+	return poll, probe, next
+}
+
+func (w *worker) nextJob(now time.Time) (SubmitRequest, time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	poll, probe, next := w.scheduled(now)
+	var best *queuedJob
+	var index int
+	if w.queue.size != 0 {
+		index = w.queue.best()
+		best = &w.queue.jobs[index]
+	}
+	if poll != nil && (w.highRun >= highQuota || best == nil ||
+		best.request.Priority > PriorityNormal ||
+		(best.request.Priority == PriorityNormal && !best.added.Before(poll.due))) {
+		poll.due = now.Add(poll.interval)
+		req := poll.request
+		req.Priority = PriorityNormal
+		w.highRun = 0
+		return req, time.Time{}
+	}
+	if best != nil {
+		req := w.queue.take(index)
+		if req.Priority >= PriorityNormal {
+			w.highRun = 0
+		} else if w.highRun < highQuota {
+			w.highRun++
+		}
+		return req, time.Time{}
+	}
+	if probe != nil {
+		probe.device.health.State = Probing
+		req := probe.request
+		req.Kind, req.Priority = JobProbe, PriorityProbe
+		w.highRun = 0
+		return req, time.Time{}
+	}
+	return SubmitRequest{}, next
+}
+
+func earlier(a, b time.Time) time.Time {
+	if a.IsZero() || b.Before(a) {
+		return b
+	}
+	return a
+}
+
+func (w *worker) run() {
+	defer w.shutdown()
+	w.setConnected(w.conn.IsOpen())
+	for w.waitUntil(w.nextTx) {
+		if !w.connect() {
+			continue
+		}
+		req, next := w.nextJob(time.Now())
+		if req.Kind != "" {
+			w.execute(req)
+			continue
+		}
+		var timer *time.Timer
+		var due <-chan time.Time
+		if !next.IsZero() {
+			timer = time.NewTimer(time.Until(next))
+			due = timer.C
+		}
+		select {
+		case <-w.ctx.Done():
+		case <-w.wake:
+		case <-due:
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+	}
+}
+
+func (w *worker) waitUntil(at time.Time) bool {
+	if delay := time.Until(at); delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-w.ctx.Done():
+			return false
+		case <-timer.C:
+		}
+	}
+	return w.ctx.Err() == nil
+}
+
+func (w *worker) connect() bool {
+	if w.conn.IsOpen() {
+		return true
+	}
+	if !w.waitUntil(w.nextConnect) {
+		return false
+	}
+	if err := w.conn.Open(w.ctx); err != nil {
+		w.deferReconnect(time.Now())
+		return false
+	}
+	w.setConnected(true)
+	w.nextConnect = time.Time{}
+	w.backoff = w.timing.ReconnectBackoffMin
+	return true
+}
+
+func (w *worker) setConnected(connected bool) {
+	w.mu.Lock()
+	w.metrics.Connected = connected
+	w.mu.Unlock()
+}
+
+func (w *worker) deferReconnect(now time.Time) {
+	w.nextConnect = now.Add(w.backoff)
+	w.backoff += min(w.backoff, w.timing.ReconnectBackoffMax-w.backoff)
+}
+
+func (w *worker) execute(req SubmitRequest) {
+	timeout := req.Timeout
+	if timeout == 0 {
+		timeout = w.timing.TransactionTimeout
+	}
+	retries := 0
+	if isRead(req.Request.Function) && !req.NoRetry && req.Kind != JobProbe {
+		retries = w.timing.ReadRetries
+	}
+
+	var result modbus.TransactionResult
+	attempted := false
+	for attempt := 0; attempt <= retries; attempt++ {
+		if w.ctx.Err() != nil || (attempt > 0 && (!w.waitUntil(w.nextTx) || !w.connect())) {
+			break
+		}
+		w.conn.failed = false
+		result = w.executor.Execute(w.ctx, req.Request, timeout)
+		if w.conn.failed && w.conn.Mode() == transport.ModeRTU {
+			_ = w.conn.Close()
+		}
+		attempted = true
+		now := time.Now()
+		w.nextTx = now.Add(w.timing.InterTxGap)
+		connected := w.conn.IsOpen()
+		if !connected {
+			w.deferReconnect(now)
+		}
+		w.mu.Lock()
+		w.metrics.Connected = connected
+		w.metrics.Transactions++
+		if attempt > 0 {
+			w.metrics.Retries++
+		}
+		w.mu.Unlock()
+		if result.Err == nil {
+			break
+		}
+	}
+
+	if !attempted {
+		result.Err = w.ctx.Err()
+	}
+	w.mu.Lock()
+	if d := w.deviceByID[req.DeviceID]; d != nil && attempted && w.ctx.Err() == nil {
+		d.record(result, time.Now(), w.timing)
+		if !d.available() {
+			w.discardPolls(d.id, "", ErrDeviceOffline)
+		}
+	}
+	w.mu.Unlock()
+	deliver(req, result)
+}
+
+func (w *worker) shutdown() {
+	_ = w.conn.Close()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.metrics.Connected = false
+	for w.queue.size > 0 {
+		deliver(w.queue.take(0), modbus.TransactionResult{Err: w.ctx.Err()})
+	}
+}
+
+func deliver(req SubmitRequest, result modbus.TransactionResult) {
+	select {
+	case req.ResultCh <- result:
+	default:
+	}
+}
