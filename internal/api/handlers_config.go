@@ -130,20 +130,29 @@ func (h configHandlers) putDraft(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		BaseRevision *int64          `json:"base_revision"`
 		Payload      json.RawMessage `json:"payload"`
+		Config       json.RawMessage `json:"config"`
+		Bundle       json.RawMessage `json:"bundle"`
 	}
 	if err := decodeSingleJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid draft body: "+err.Error())
 		return
 	}
+	payload := body.Payload
+	if len(payload) == 0 {
+		payload = body.Config
+	}
+	if len(payload) == 0 {
+		payload = body.Bundle
+	}
 	if body.BaseRevision == nil {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "base_revision is required")
 		return
 	}
-	if len(body.Payload) == 0 {
+	if len(payload) == 0 {
 		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "payload is required")
 		return
 	}
-	draft, err := h.service.SaveDraft(r.Context(), *body.BaseRevision, body.Payload)
+	draft, err := h.service.SaveDraft(r.Context(), *body.BaseRevision, payload)
 	if err != nil {
 		writeConfigError(w, err, nil)
 		return

@@ -69,7 +69,7 @@ func TestV05ManualTXReadsWritesAndAudits(t *testing.T) {
 		t.Fatal(err)
 	}
 	if written.ExceptionCode != 0 || written.DataHex != "00004321" || writes.Load() != 1 {
-		t.Fatalf("manual write = %+v, writes=%d", written, writes)
+		t.Fatalf("manual write = %+v, writes=%d", written, writes.Load())
 	}
 	if _, err := rt.ManualTX(t.Context(), api.ManualTXRequest{
 		ChannelID: "ch_tcp", SlaveID: 0, FunctionCode: 3, Address: 0, Quantity: 1,

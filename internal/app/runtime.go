@@ -335,18 +335,9 @@ func (r *Runtime) startForward(bundle *config.Bundle) error {
 	if !hasEnabledForwardTargets(bundle) {
 		return nil
 	}
-	if r.Storage == nil {
-		return errors.New("forwarding requires persistent storage")
-	}
-	transform, err := script.NewTransformEngine(bundle)
+	transform, err := r.buildTransformer(bundle)
 	if err != nil {
 		return err
-	}
-	for _, target := range bundle.ForwardTargets {
-		if target.Enabled && target.TransformScriptID != "" && !transform.Has(target.TransformScriptID) {
-			return fmt.Errorf("forward target %q references unknown transform script %q",
-				target.ID, target.TransformScriptID)
-		}
 	}
 	manager, err := forward.NewManager(r.lifetime, forward.Options{
 		Bundle: bundle, Storage: r.Storage, Bus: r.Bus, Store: r.Store,
@@ -357,6 +348,23 @@ func (r *Runtime) startForward(bundle *config.Bundle) error {
 	}
 	r.Forward = manager
 	return nil
+}
+
+func (r *Runtime) buildTransformer(bundle *config.Bundle) (*script.TransformEngine, error) {
+	if r.Storage == nil {
+		return nil, errors.New("forwarding requires persistent storage")
+	}
+	transform, err := script.NewTransformEngine(bundle)
+	if err != nil {
+		return nil, err
+	}
+	for _, target := range bundle.ForwardTargets {
+		if target.Enabled && target.TransformScriptID != "" && !transform.Has(target.TransformScriptID) {
+			return nil, fmt.Errorf("forward target %q references unknown transform script %q",
+				target.ID, target.TransformScriptID)
+		}
+	}
+	return transform, nil
 }
 
 func hasEnabledForwardTargets(bundle *config.Bundle) bool {
@@ -420,6 +428,9 @@ func (r *Runtime) Evicted() uint64 {
 }
 
 func (r *Runtime) shutdown() {
+	// Serialize with a publication that may still be applying channels.
+	r.applyMu.Lock()
+	defer r.applyMu.Unlock()
 	r.stopSlave()
 	r.stopForward()
 	r.stopRulesEngine()

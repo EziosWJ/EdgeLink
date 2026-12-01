@@ -37,6 +37,16 @@ func NewPublisher(runtime *Runtime, persistence *storage.Storage, logger *slog.L
 // On any apply failure the runtime is compensated and the revision is marked
 // failed; the previous active revision keeps serving.
 func (p *Publisher) Publish(ctx context.Context, bundle *config.Bundle, comment string) (api.PublishView, error) {
+	if p == nil || p.runtime == nil {
+		return api.PublishView{}, api.ErrConfigStorage
+	}
+	return p.publish(ctx, bundle, comment, p.runtime.CurrentBundle())
+}
+
+// publish validates bundle, optionally against the published version used for
+// template-upgrade compatibility. Rollbacks pass a nil published bundle because
+// the target revision is self-contained.
+func (p *Publisher) publish(ctx context.Context, bundle *config.Bundle, comment string, published *config.Bundle) (api.PublishView, error) {
 	if p == nil || p.runtime == nil || p.storage == nil {
 		return api.PublishView{}, api.ErrConfigStorage
 	}
@@ -44,7 +54,7 @@ func (p *Publisher) Publish(ctx context.Context, bundle *config.Bundle, comment 
 		return api.PublishView{}, fmt.Errorf("%w: bundle is required", api.ErrConfigInvalid)
 	}
 	old := p.runtime.CurrentBundle()
-	view := validateBundle(bundle, old)
+	view := validateBundle(bundle, published)
 	if !view.Valid {
 		return api.PublishView{}, &api.ValidationError{View: view}
 	}
@@ -91,10 +101,10 @@ func (p *Publisher) Publish(ctx context.Context, bundle *config.Bundle, comment 
 	return api.PublishView{
 		Revision: revision, Status: storage.RevisionStatusActive, Comment: comment,
 		Summary: api.ApplySummary{
-			RestartedChannels:  report.RestartedChannels,
-			RemovedChannels:    report.RemovedChannels,
-			AddedChannels:      report.AddedChannels,
-			ForwardTargets:     report.ForwardTargets,
+			RestartedChannels:  nonNilStrings(report.RestartedChannels),
+			RemovedChannels:    nonNilStrings(report.RemovedChannels),
+			AddedChannels:      nonNilStrings(report.AddedChannels),
+			ForwardTargets:     nonNilStrings(report.ForwardTargets),
 			RulesChanged:       report.RulesChanged,
 			ScriptsChanged:     report.ScriptsChanged,
 			ModbusSlaveChanged: report.ModbusSlaveChanged,
@@ -278,11 +288,10 @@ func (s *ConfigService) Publish(ctx context.Context, comment string) (api.Publis
 	if err != nil {
 		return api.PublishView{}, err
 	}
-	// Keep the draft in step with the new active revision.
+	// Keep the draft in step with the new active revision. The publication has
+	// already succeeded, so a draft write failure must not be reported as one.
 	if payload, encodeErr := json.Marshal(bundle); encodeErr == nil {
-		if saveErr := s.storage.SaveDraft(ctx, bundle.SchemaVersion, view.Revision, payload, time.Now()); saveErr != nil {
-			return api.PublishView{}, fmt.Errorf("%w: reset draft: %v", api.ErrConfigStorage, saveErr)
-		}
+		_ = s.storage.SaveDraft(ctx, bundle.SchemaVersion, view.Revision, payload, time.Now())
 	}
 	return view, nil
 }
@@ -301,9 +310,12 @@ func (s *ConfigService) Rollback(ctx context.Context, revision int64) (api.Publi
 			Code: "invalid_revision_payload", Path: "", Severity: "error", Message: err.Error(),
 		}}}}
 	}
-	view, err := s.publisher.Publish(ctx, &bundle, fmt.Sprintf("rollback to revision %d", revision))
+	view, err := s.publisher.publish(ctx, &bundle, fmt.Sprintf("rollback to revision %d", revision), nil)
 	if err != nil {
 		return api.PublishView{}, err
+	}
+	if payload, encodeErr := json.Marshal(bundle); encodeErr == nil {
+		_ = s.storage.SaveDraft(ctx, bundle.SchemaVersion, view.Revision, payload, time.Now())
 	}
 	return view, nil
 }
@@ -361,13 +373,20 @@ func (s *ConfigService) Import(ctx context.Context, payload json.RawMessage) (ap
 	return draftView(draft), nil
 }
 
+func nonNilStrings(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
+}
+
 // ApplySummaryFromReport is a convenience for external callers.
 func ApplySummaryFromReport(report ApplyReport) api.ApplySummary {
 	return api.ApplySummary{
-		RestartedChannels: slices.Clone(report.RestartedChannels),
-		RemovedChannels:   slices.Clone(report.RemovedChannels),
-		AddedChannels:     slices.Clone(report.AddedChannels),
-		ForwardTargets:    slices.Clone(report.ForwardTargets),
+		RestartedChannels: nonNilStrings(slices.Clone(report.RestartedChannels)),
+		RemovedChannels:   nonNilStrings(slices.Clone(report.RemovedChannels)),
+		AddedChannels:     nonNilStrings(slices.Clone(report.AddedChannels)),
+		ForwardTargets:    nonNilStrings(slices.Clone(report.ForwardTargets)),
 		RulesChanged:      report.RulesChanged, ScriptsChanged: report.ScriptsChanged,
 		ModbusSlaveChanged: report.ModbusSlaveChanged,
 	}

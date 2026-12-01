@@ -128,3 +128,25 @@ v0.4 T14–T16 已完成：
 - 专项覆盖：迁移幂等、并发读写无 `SQLITE_BUSY`、6 策略精确命中、审计重启后查询与幂等、历史关闭排空、设备离线/恢复与通道恢复故障、配额裁剪、满盘降级与指标、历史/故障 API 分页。
 - 模拟从站与回环验证；真实 RS485/PLC、ARM 真机、真实掉电与真实磁盘满未执行。
 - 代码已按依赖顺序分批提交：`cd24109` 文档与工单；`721399d` 传输发送证据；`cec3570` 调度回调与恢复事件；`5d29c0d` 测点缓存与事件总线；`e0e33d9` 规则引擎与脚本控制绑定；`0230c4b` 控制引擎；`60841f6` 依赖；`d2471f0` Lua 沙箱；`340ecb7` SQLite 存储；`1838db3` REST API；`ea92a39` 运行时装配与 CLI。
+
+## v0.5 与 v0.6 完成（用户恢复后续做）
+
+v0.5 T17–T20 已完成并接入运行时：
+- T17：`forward_queue` 每目标独立持久化续传（按 `(target_id, next_retry_at)` 拉取、ACK 删除、指数退避、单目标/全局 64MB FIFO 裁剪与驱逐指标）；`internal/forward` 每目标独立 Producer/Consumer、稳定 `msg_id`、周期/变化触发、Lua 转换与 `max_payload_bytes`、下行控制 ack。目标断网仅积压自身队列。
+- T18：MQTT（paho v1.5.1，QoS 1 等 `PUBACK`、重连重订阅、`control_sub_topic` 下行受理并发布 `control_ack_topic`）与 HTTP/HTTPS（2xx 确认、408/429 重试、其余 4xx 永久移出、5xx/超时退避、可选响应体控制指令）。
+- T19：TCP/UDP 自定义报文，`match`（hex/regex/length）与 `none` 确认模式，UDP 单包上限，未匹配下行帧转交控制处理器。
+- T20：并发安全 Modbus TCP 从站，01/02/03/04 直接读 `point.Store`（不触发总线读取），05/06/0F/10 仅受理绑定了 `control_binding` 的写并异步提交控制引擎，映射 `0x02/0x03/0x04/0x06/0x0B` 异常码，`status_register` 0..4 跟踪执行结果。
+- 运行时新增转发管理器、Modbus 从站启动/关闭与发布热重配；metrics 暴露转发积压与驱逐计数。
+
+v0.6 T21–T23 已完成：
+- T21：SQLite 配置草稿（`base_revision` 乐观锁）与不可变 revision（active/superseded/failed）；首次启动无 active 时校验并导入 `-config` 为 revision 1；`config.Diff` 精确输出通道/设备/转发目标变更、受影响通道与规则/脚本/从站标志。
+- T22：统一发布协调器：全量校验 → Diff → 在途控制等待（≤3s，超时 `409 PUBLISH_BLOCKED_BY_CONTROL`）→ 同步预检并仅重启受影响通道 → 按目标重配转发 → 重建脚本/规则/控制绑定/从站 → 原子切换运行配置 → 持久化 active revision；任一步失败自动补偿并标记 `failed`。全部 `/api/v1/config/*` 端点（草稿读写、校验、Diff、发布、版本列表、回滚、导入导出）已挂载。
+- T23：标准库 SSE 实时报文流（每客户端 128 帧、慢客户端丢旧帧并发送 `dropped_count`、零阻塞采集）；按需磁盘抓包（≤300s / ≤10MB 自动停止）；`manual-tx` 经 `PriorityManual` 执行，禁止 `slave_id=0`，写功能码强制 `NoRetry` 且同步写审计（`fault_events` 中 `entity_type=manual_tx` 可查）。
+- 调度器支持单通道热替换；`point.Store.Rebind` 保留同名同类型测点值与最后良值；控制引擎 `BeginPublish` 阻止发布期间新控制受理。
+
+本轮门禁证据：
+- `go test -count=1 -race ./...`、`go vet ./...`、`CGO_ENABLED=0 go test -count=1 ./...`、`go mod verify` 均通过。
+- `make build-all` 生成 amd64/arm64/armv7 三个静态 ELF。
+- 专项覆盖：1000 条断网积压按序重放与 ACK 清零、目标间隔离、配额裁剪；MQTT 最小 Broker 与 httptest HTTP 的 ACK/重试/下行闭环；TCP/UDP `match`/`none` 与超时重放；从站读写、异常码与状态寄存器 0..4；草稿乐观锁、revision 状态迁移、仅通道 B 变更的 Diff；发布时通道 A 持续采集无中断、失败发布保留旧版本、回滚后运行态与版本一致；手动写审计与不重试；SSE 慢客户端零阻塞与抓包自动停止。
+- 模拟边界：转发与从站均为本地回环/Mock（HTTP `httptest`、最小 MQTT 3.1.1 Broker、TCP/UDP 回环、模拟 Modbus 主站与从站）；真实 Broker、真实 HTTP 服务、RS485/PLC、物理串口与 ARM 真机未验证。
+- 已知范围边界：历史策略与保留配额的发布热更新不在 T17–T23 工单范围，需重启生效；Modbus 从站仅 TCP，RTU Slave 未实现；质量寄存器映射在配置模型中无对应字段，质量通过状态寄存器与 REST 查询暴露。

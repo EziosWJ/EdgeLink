@@ -2,8 +2,11 @@ package forward
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
+	"slices"
 	"sync"
 
 	"github.com/EziosWJ/EdgeLink/internal/config"
@@ -45,10 +48,12 @@ type TargetStats struct {
 
 // Manager owns the independent target workers.
 type Manager struct {
+	mu      sync.RWMutex
+	ctx     context.Context
 	opts    Options
 	logger  *slog.Logger
 	workers []*targetWorker
-	once    sync.Once
+	closed  bool
 }
 
 // NewManager validates every enabled target and starts one worker per target.
@@ -62,54 +67,125 @@ func NewManager(ctx context.Context, opts Options) (*Manager, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	globalMaxBytes := opts.Bundle.System.ForwardQueueMaxMB << 20
-	if globalMaxBytes < 0 {
-		globalMaxBytes = 0
+	m := &Manager{ctx: ctx, opts: opts, logger: logger}
+	targets, err := enabledTargets(opts.Bundle)
+	if err != nil {
+		return nil, err
 	}
-	m := &Manager{opts: opts, logger: logger}
-	seen := make(map[string]struct{}, len(opts.Bundle.ForwardTargets))
-	for _, target := range opts.Bundle.ForwardTargets {
-		if !target.Enabled {
-			continue
-		}
-		if _, exists := seen[target.ID]; exists {
-			m.closeWorkers()
-			return nil, fmt.Errorf("forward: duplicate target ID %q", target.ID)
-		}
-		seen[target.ID] = struct{}{}
-		settings, err := resolveSettings(target, globalMaxBytes)
+	for _, target := range targets {
+		worker, err := m.buildWorker(target)
 		if err != nil {
-			m.closeWorkers()
-			return nil, err
-		}
-		if target.TransformScriptID != "" && opts.Transformer == nil {
-			m.closeWorkers()
-			return nil, fmt.Errorf("forward: target %q requires transform script %q but no transformer is configured",
-				target.ID, target.TransformScriptID)
-		}
-		var adapter Adapter
-		if opts.AdapterFactory != nil {
-			adapter, err = opts.AdapterFactory(target)
-		} else {
-			adapter, err = NewAdapter(target)
-		}
-		if err != nil {
-			m.closeWorkers()
-			return nil, fmt.Errorf("forward: create adapter for target %q: %w", target.ID, err)
-		}
-		if adapter == nil {
-			m.closeWorkers()
-			return nil, fmt.Errorf("forward: adapter factory for target %q returned nil", target.ID)
-		}
-		worker, err := newTargetWorker(ctx, opts, target, settings, adapter, logger)
-		if err != nil {
-			_ = adapter.Close()
-			m.closeWorkers()
+			closeWorkers(m.workers)
 			return nil, err
 		}
 		m.workers = append(m.workers, worker)
 	}
 	return m, nil
+}
+
+func enabledTargets(bundle *config.Bundle) ([]config.ForwardTarget, error) {
+	seen := make(map[string]struct{}, len(bundle.ForwardTargets))
+	targets := make([]config.ForwardTarget, 0, len(bundle.ForwardTargets))
+	for _, target := range bundle.ForwardTargets {
+		if !target.Enabled {
+			continue
+		}
+		if _, exists := seen[target.ID]; exists {
+			return nil, fmt.Errorf("forward: duplicate target ID %q", target.ID)
+		}
+		seen[target.ID] = struct{}{}
+		targets = append(targets, target)
+	}
+	return targets, nil
+}
+
+// buildWorker validates one target and starts its worker. The manager lock
+// must be held; the worker inherits the manager lifetime context.
+func (m *Manager) buildWorker(target config.ForwardTarget) (*targetWorker, error) {
+	globalMaxBytes := m.opts.Bundle.System.ForwardQueueMaxMB << 20
+	if globalMaxBytes < 0 {
+		globalMaxBytes = 0
+	}
+	settings, err := resolveSettings(target, globalMaxBytes)
+	if err != nil {
+		return nil, err
+	}
+	if target.TransformScriptID != "" && m.opts.Transformer == nil {
+		return nil, fmt.Errorf("forward: target %q requires transform script %q but no transformer is configured",
+			target.ID, target.TransformScriptID)
+	}
+	var adapter Adapter
+	if m.opts.AdapterFactory != nil {
+		adapter, err = m.opts.AdapterFactory(target)
+	} else {
+		adapter, err = NewAdapter(target)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("forward: create adapter for target %q: %w", target.ID, err)
+	}
+	if adapter == nil {
+		return nil, fmt.Errorf("forward: adapter factory for target %q returned nil", target.ID)
+	}
+	worker, err := newTargetWorker(m.ctx, m.opts, target, settings, adapter, m.logger)
+	if err != nil {
+		_ = adapter.Close()
+		return nil, err
+	}
+	return worker, nil
+}
+
+// Reconfigure applies a new bundle while keeping unchanged targets running.
+// force recreates every target (for changes to the node ID, global quota or
+// transform scripts). Removed and updated targets are stopped before their
+// replacements start. On a construction error the manager keeps only the
+// unchanged workers; the caller is expected to restore the previous bundle.
+func (m *Manager) Reconfigure(bundle *config.Bundle, transformer Transformer, force bool) error {
+	if m == nil || bundle == nil {
+		return errors.New("forward: reconfiguration requires a bundle")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return errors.New("forward: manager closed")
+	}
+	targets, err := enabledTargets(bundle)
+	if err != nil {
+		return err
+	}
+	desired := make(map[string]config.ForwardTarget, len(targets))
+	for _, target := range targets {
+		desired[target.ID] = target
+	}
+	var kept, stopped []*targetWorker
+	for _, worker := range m.workers {
+		target, ok := desired[worker.target.ID]
+		if ok && !force && reflect.DeepEqual(target, worker.target) {
+			kept = append(kept, worker)
+			delete(desired, worker.target.ID)
+			continue
+		}
+		stopped = append(stopped, worker)
+	}
+	closeWorkers(stopped)
+	m.opts.Bundle = bundle
+	m.opts.Transformer = transformer
+	ids := make([]string, 0, len(desired))
+	for id := range desired {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	var started []*targetWorker
+	for _, id := range ids {
+		worker, err := m.buildWorker(desired[id])
+		if err != nil {
+			closeWorkers(started)
+			m.workers = kept
+			return err
+		}
+		started = append(started, worker)
+	}
+	m.workers = append(kept, started...)
+	return nil
 }
 
 // Close stops every worker and waits for its goroutines. It is safe to call
@@ -118,13 +194,22 @@ func (m *Manager) Close() {
 	if m == nil {
 		return
 	}
-	m.once.Do(m.closeWorkers)
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	m.closed = true
+	workers := m.workers
+	m.workers = nil
+	m.mu.Unlock()
+	closeWorkers(workers)
 }
 
-func (m *Manager) closeWorkers() {
+func closeWorkers(workers []*targetWorker) {
 	var wait sync.WaitGroup
-	wait.Add(len(m.workers))
-	for _, worker := range m.workers {
+	wait.Add(len(workers))
+	for _, worker := range workers {
 		go func(worker *targetWorker) {
 			defer wait.Done()
 			worker.Close()
@@ -136,15 +221,19 @@ func (m *Manager) closeWorkers() {
 // Stats refreshes per-target backlog from storage so the counters are
 // accurate immediately after an acknowledgement.
 func (m *Manager) Stats() Stats {
-	stats := Stats{Targets: make([]TargetStats, 0, len(m.workers))}
+	m.mu.RLock()
+	workers := append([]*targetWorker(nil), m.workers...)
+	persistence, logger := m.opts.Storage, m.logger
+	m.mu.RUnlock()
+	stats := Stats{Targets: make([]TargetStats, 0, len(workers))}
 	ctx := context.Background()
-	if backlog, err := m.opts.Storage.ForwardBacklog(ctx); err == nil {
+	if backlog, err := persistence.ForwardBacklog(ctx); err == nil {
 		stats.Backlog = backlog
 	} else {
-		m.logger.Debug("forward backlog refresh failed", "error", err)
+		logger.Debug("forward backlog refresh failed", "error", err)
 	}
-	stats.Evicted = m.opts.Storage.ForwardEvicted()
-	for _, worker := range m.workers {
+	stats.Evicted = persistence.ForwardEvicted()
+	for _, worker := range workers {
 		stats.Targets = append(stats.Targets, worker.stats(ctx))
 	}
 	return stats

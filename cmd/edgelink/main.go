@@ -70,10 +70,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 // loadActiveBundle prefers the persisted active revision. A fresh database
 // validates and imports the file bundle as revision 1.
 func loadActiveBundle(ctx context.Context, persistence *storage.Storage, configPath string, logger *slog.Logger) (*config.Bundle, error) {
-	fileBundle, err := config.Load(configPath)
-	if err != nil {
-		return nil, fmt.Errorf("load config: %w", err)
-	}
 	record, found, err := persistence.ActiveRevision(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load active configuration: %w", err)
@@ -86,6 +82,10 @@ func loadActiveBundle(ctx context.Context, persistence *storage.Storage, configP
 		bundle.Revision = record.Revision
 		logger.Debug("using persisted active configuration", "revision", record.Revision)
 		return &bundle, nil
+	}
+	fileBundle, err := config.Load(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
 	}
 	var invalid []error
 	for _, issue := range fileBundle.Validate() {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/EziosWJ/EdgeLink/internal/config"
 	"github.com/EziosWJ/EdgeLink/internal/scheduler"
+	"github.com/EziosWJ/EdgeLink/internal/transport"
 )
 
 // ApplyReport summarizes the runtime effects of a bundle publication.
@@ -111,6 +112,16 @@ func (r *Runtime) ApplyBundle(ctx context.Context, bundle *config.Bundle) (Apply
 	// device or unreachable peer fails the publication before state changes.
 	openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	var preflighted []transport.Conn
+	handover := false
+	defer func() {
+		if handover {
+			return
+		}
+		for _, conn := range preflighted {
+			_ = conn.Close()
+		}
+	}()
 	for _, id := range restart {
 		cfg := desired[id]
 		if cfg.Conn == nil {
@@ -121,6 +132,7 @@ func (r *Runtime) ApplyBundle(ctx context.Context, bundle *config.Bundle) (Apply
 			restoreChannels()
 			return report, fmt.Errorf("apply: open channel %q: %w", id, err)
 		}
+		preflighted = append(preflighted, cfg.Conn)
 	}
 
 	compensate := func(cause error) (ApplyReport, error) {
@@ -154,6 +166,7 @@ func (r *Runtime) ApplyBundle(ctx context.Context, bundle *config.Bundle) (Apply
 			return compensate(fmt.Errorf("apply: start channel %q: %w", id, err))
 		}
 	}
+	handover = true
 	// Forwarding and the Modbus slave are hot-swapped here once configured.
 	if err := r.applyAuxiliary(ctx, old, bundle, plan); err != nil {
 		return compensate(fmt.Errorf("apply: auxiliary components: %w", err))
@@ -168,12 +181,24 @@ func (r *Runtime) ApplyBundle(ctx context.Context, bundle *config.Bundle) (Apply
 func (r *Runtime) applyAuxiliary(_ context.Context, old, next *config.Bundle, plan config.Plan) error {
 	forwardSwapped := false
 	if forwardReconfigure(old, next, plan) {
-		r.stopForward()
-		if err := r.startForward(next); err != nil {
-			if restartErr := r.startForward(old); restartErr != nil {
-				r.logger.Error("compensation: restore forwarding failed", "error", restartErr)
+		if r.Forward == nil {
+			if err := r.startForward(next); err != nil {
+				return err
 			}
-			return err
+		} else {
+			transform, err := r.buildTransformer(next)
+			if err != nil {
+				return err
+			}
+			force := plan.ScriptsChanged || old.System.NodeID != next.System.NodeID ||
+				old.System.ForwardQueueMaxMB != next.System.ForwardQueueMaxMB
+			if err := r.Forward.Reconfigure(next, transform, force); err != nil {
+				r.stopForward()
+				if restartErr := r.startForward(old); restartErr != nil {
+					r.logger.Error("compensation: restore forwarding failed", "error", restartErr)
+				}
+				return err
+			}
 		}
 		forwardSwapped = true
 	}

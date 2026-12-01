@@ -8,6 +8,9 @@
 *.so
 *.dylib
 
+# Release artifacts from make build-all
+/dist/
+
 # Test binary, built with `go test -c`
 *.test
 
