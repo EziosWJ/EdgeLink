@@ -47,7 +47,7 @@ func (s *Storage) RecordFault(ctx context.Context, event FaultEvent) (int64, err
 	if event.ResolvedAt != nil {
 		resolvedAt = event.ResolvedAt.UnixMilli()
 	}
-	result, err := s.write.ExecContext(ctx, `INSERT INTO fault_events
+	result, err := s.execWrite(ctx, event.Severity == "critical", `INSERT INTO fault_events
 		(ts_ms, entity_type, entity_id, event_type, severity, message, resolved_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		event.TSMS, event.EntityType, event.EntityID, event.EventType, event.Severity, event.Message, resolvedAt)
@@ -65,7 +65,7 @@ func (s *Storage) RecordFault(ctx context.Context, event FaultEvent) (int64, err
 // ResolveOpenFaults marks every unresolved fault for one entity as recovered
 // and returns how many rows were closed.
 func (s *Storage) ResolveOpenFaults(ctx context.Context, entityType, entityID string, at time.Time) (int64, error) {
-	result, err := s.write.ExecContext(ctx, `UPDATE fault_events SET resolved_at = ?
+	result, err := s.execWrite(ctx, true, `UPDATE fault_events SET resolved_at = ?
 		WHERE entity_type = ? AND entity_id = ? AND resolved_at IS NULL`,
 		at.UnixMilli(), entityType, entityID)
 	if err != nil {

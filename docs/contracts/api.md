@@ -91,6 +91,7 @@
 | `POST /api/v1/config/draft/diff` | 计算草稿相对当前运行态的变更计划（列出受影响的通道、转发目标、规则、从站映射） |
 | `POST /api/v1/config/publish` | 执行统一发布：校验 → 写 `config_revisions` → 通道/目标级局部热更新 → 确认生效；返回新 `revision` 及 `apply_summary` |
 | `GET /api/v1/config/revisions` | 查询历史发布版本列表 |
+| `GET /api/v1/config/revisions/{revision}` | 读取单个历史版本及其完整 `payload`（只读，用于版本快照与差异查看） |
 | `POST /api/v1/config/rollback/{revision}` | 回滚到指定历史 `revision`（生成一条新的递增 `revision` 记录，配置回滚不回滚历史数据） |
 | `GET /api/v1/config/export` | 导出完整配置 JSON（支持 `?redact_secrets=true`，默认 `true`） |
 | `POST /api/v1/config/import` | 导入配置 JSON 至草稿（不直接生效，需走校验与发布） |
@@ -186,6 +187,10 @@ paths:
       responses:
         '200': { description: Saved }
         '409': { description: Revision conflict }
+  /config/revisions/{revision}:
+    get:
+      summary: 读取单个历史版本及其配置快照
+      responses: { '200': { description: OK }, '404': { description: Not found } }
   /config/publish:
     post:
       summary: 校验并局部热更新发布当前草稿
@@ -212,7 +217,7 @@ paths:
   - 读：`0x01`（Coil）、`0x02`（Discrete Input）、`0x03`（Holding Register）、`0x04`（Input Register）。
   - 写：`0x05`（Write Single Coil）、`0x06`（Write Single Register）、`0x0F`（Write Multiple Coils）、`0x10`（Write Multiple Registers）。
 - **数据来源**：所有读请求直接从 `point.Store` 读取实时快照并按映射配置的 `data_type` / `byte_order` / `scale` 编码；**绝不触发同步现场总线读取**，避免外部主站高频轮询拖垮 RS485 采集。
-- **质量状态暴露**：由于标准 Modbus 协议无质量字段，从站允许配置“质量寄存器映射”（或约定状态寄存器），将测点质量编码为 `uint16`：
+- **质量状态暴露**：在从站映射上配置可选的 `quality_register`（0–65535），通过功能码 `0x04` 读取该映射的 `source_point` 质量。此地址占一个只读输入寄存器，与已有输入映射及控制状态寄存器互斥。质量编码为 `uint16`。
   - `0 = good`、`1 = init`、`2 = bad_comm`、`3 = invalid`、`4 = stale`、`5 = paused`。
 
 ### 4.2 写寄存器触发控制的异步受理语义

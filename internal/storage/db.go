@@ -3,6 +3,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	_ "modernc.org/sqlite"
@@ -23,19 +25,98 @@ const (
 	readPoolSize  = 4
 )
 
-// Storage exposes separate serialized-write and concurrent-read pools. All
-// writes must go through the returned methods or the write pool so that
-// SQLite sees exactly one application writer.
+// Storage exposes separate serialized-write and concurrent-read pools.
+// After migration, all writes go through the priority gate.
 type Storage struct {
 	path     string
 	dir      string
 	write    *sql.DB
+	writer   writeGate
 	read     *sql.DB
 	degraded atomic.Bool
 	written  atomic.Uint64
 	dropped  atomic.Uint64
 
 	forwardEvicted atomic.Uint64
+}
+
+// writeGate gives queued critical writes the next available transaction.
+// An active transaction runs to completion before another write can start.
+type writeGate struct {
+	mu       sync.Mutex
+	active   bool
+	critical int
+	changed  chan struct{}
+}
+
+func (g *writeGate) acquire(ctx context.Context, critical bool) (func(), error) {
+	g.mu.Lock()
+	if critical {
+		g.critical++
+	}
+	for g.active || (!critical && g.critical != 0) {
+		if g.changed == nil {
+			g.changed = make(chan struct{})
+		}
+		changed := g.changed
+		g.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-changed:
+		}
+		g.mu.Lock()
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if critical {
+		g.critical--
+	}
+	if err := ctx.Err(); err != nil {
+		g.notify()
+		g.mu.Unlock()
+		return nil, err
+	}
+	g.active = true
+	g.mu.Unlock()
+	return func() {
+		g.mu.Lock()
+		g.active = false
+		g.notify()
+		g.mu.Unlock()
+	}, nil
+}
+
+func (g *writeGate) notify() {
+	if g.changed != nil {
+		close(g.changed)
+		g.changed = nil
+	}
+}
+
+func (s *Storage) execWrite(ctx context.Context, critical bool, query string, args ...any) (sql.Result, error) {
+	release, err := s.writer.acquire(ctx, critical)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return s.write.ExecContext(ctx, query, args...)
+}
+
+func (s *Storage) beginWrite(ctx context.Context, critical bool) (*sql.Tx, func(), error) {
+	release, err := s.writer.acquire(ctx, critical)
+	if err != nil {
+		return nil, nil, err
+	}
+	tx, err := s.write.BeginTx(ctx, nil)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return tx, func() {
+		_ = tx.Rollback()
+		release()
+	}, nil
 }
 
 // Stats is the storage health summary exposed through the REST API.

@@ -28,5 +28,5 @@
 | **v0.4** | [v0.4.md](file:///home/wangjian/projects/EdgeLink/docs/tickets/v0.4.md) | `T14` 单库 edgelink.db 与迁移框架 · `T15` 异步批量历史与高优关键写 · `T16` 配额清理、满盘降级与历史/故障 API | SQLite WAL 持久化 + 满盘保护控制审计 |
 | **v0.5** | [v0.5.md](file:///home/wangjian/projects/EdgeLink/docs/tickets/v0.5.md) | `T17` 转发框架与持久化续传队列 · `T18` MQTT & HTTP 适配器（含双向控制） · `T19` TCP & UDP 自定义报文适配器 · `T20` Modbus TCP 从站与异步写控制 | 断网续传 + 双向控制 + Modbus TCP 从站 |
 | **v0.6** | [v0.6.md](file:///home/wangjian/projects/EdgeLink/docs/tickets/v0.6.md) | `T21` 配置草稿/版本库与 Diff 计划 · `T22` 通道/目标级局部热更新与失败恢复 · `T23` SSE 诊断流、抓包与手动报文 API | 不停无关通道热更新 + 完整调试诊断 API |
-| **v0.7** | [v0.7.md](file:///home/wangjian/projects/EdgeLink/docs/tickets/v0.7.md) | `T24` 三架构静态构建与守护脚本 · `T25` 备份恢复 CLI 与 GoDesk 联调验收包 | amd64/arm64/armv7 单二进制 + 独立守护 |
+| **v0.7** | [v0.7.md](v0.7.md) | `T24` 三架构静态构建与守护脚本 · `T25` 备份恢复 CLI 与 `ext-edgelink` 接入 | 三架构静态包，GoDesk 真实监控、诊断、配置发布和采集连续性验收 |
 | **v1.0** | [v1.0.md](file:///home/wangjian/projects/EdgeLink/docs/tickets/v1.0.md) | `T26` 64 设备并发长稳与掉电/满盘故障注入 · `T27` RSS/吞吐实测报告与 v1.0 发布清单 | 资源与可靠性验收数据闭环、正式发布 |

@@ -284,17 +284,18 @@ type ModbusSlave struct {
 }
 
 type SlaveMapping struct {
-	ID             string          `json:"id"`
-	RegisterType   string          `json:"register_type"`
-	Address        int             `json:"address"`
-	DataType       string          `json:"data_type"`
-	ByteLen        int             `json:"byte_len,omitempty"`
-	ByteOrder      string          `json:"byte_order,omitempty"`
-	Access         string          `json:"access"`
-	SourcePoint    string          `json:"source_point,omitempty"`
-	Scale          *float64        `json:"scale,omitempty"`
-	Offset         float64         `json:"offset,omitempty"`
-	ControlBinding *ControlBinding `json:"control_binding,omitempty"`
+	ID              string          `json:"id"`
+	RegisterType    string          `json:"register_type"`
+	Address         int             `json:"address"`
+	DataType        string          `json:"data_type"`
+	ByteLen         int             `json:"byte_len,omitempty"`
+	ByteOrder       string          `json:"byte_order,omitempty"`
+	Access          string          `json:"access"`
+	SourcePoint     string          `json:"source_point,omitempty"`
+	QualityRegister *int            `json:"quality_register,omitempty"`
+	Scale           *float64        `json:"scale,omitempty"`
+	Offset          float64         `json:"offset,omitempty"`
+	ControlBinding  *ControlBinding `json:"control_binding,omitempty"`
 }
 
 type ControlBinding struct {

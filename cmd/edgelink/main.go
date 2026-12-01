@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -32,6 +33,12 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	// Offline subcommands (backup, export-config, validate) are dispatched
+	// before the gateway flags so `edgelink -config ...` keeps working.
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		_, code := runCommand(ctx, args[0], args[1:], stdout, stderr)
+		return code
+	}
 	flags := flag.NewFlagSet("edgelink", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	configPath := flags.String("config", "", "path to configuration file")

@@ -44,7 +44,7 @@ func (a *AuditStore) Create(record control.Execution) (control.Execution, bool, 
 	if record.FinishedAt != nil {
 		finished = record.FinishedAt.UnixMilli()
 	}
-	_, err = a.storage.write.ExecContext(context.Background(), `INSERT INTO control_executions (
+	_, err = a.storage.execWrite(context.Background(), true, `INSERT INTO control_executions (
 		exec_id, idempotency_key, source, device_id, control_template_id, params_json,
 		status, result, error_code, error_message, steps_json, cleanup_error, created_at, finished_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -73,7 +73,7 @@ func (a *AuditStore) Update(record control.Execution) error {
 	if record.FinishedAt != nil {
 		finished = record.FinishedAt.UnixMilli()
 	}
-	result, err := a.storage.write.ExecContext(context.Background(), `UPDATE control_executions SET
+	result, err := a.storage.execWrite(context.Background(), true, `UPDATE control_executions SET
 		status = ?, result = ?, error_code = ?, error_message = ?, steps_json = ?,
 		cleanup_error = ?, finished_at = ?
 		WHERE exec_id = ? AND COALESCE(idempotency_key, '') = ?`,

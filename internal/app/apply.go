@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 
@@ -86,17 +87,24 @@ func (r *Runtime) ApplyBundle(ctx context.Context, bundle *config.Bundle) (Apply
 	// Stop removed and affected workers before opening replacement connections:
 	// a serial port or TCP endpoint is owned exclusively by one worker.
 	touched := make(map[string]struct{})
-	for _, id := range append(append([]string{}, removed...), restart...) {
-		touched[id] = struct{}{}
+	preflighted := make(map[string]transport.Conn)
+	closePreflight := func() {
+		for id, conn := range preflighted {
+			_ = conn.Close()
+			delete(preflighted, id)
+		}
 	}
+	defer closePreflight()
 	restoreChannels := func() {
-		r.restoreChannels(context.WithoutCancel(ctx), previous, touched)
+		closePreflight()
+		r.startPreviousChannels(previous, touched)
 	}
 	for _, id := range removed {
 		if err := r.Scheduler.RemoveChannel(id); err != nil && !errors.Is(err, scheduler.ErrUnknownChannel) {
 			restoreChannels()
 			return report, fmt.Errorf("apply: stop channel %q: %w", id, err)
 		}
+		touched[id] = struct{}{}
 	}
 	for _, id := range restart {
 		if !oldEnabled[id] {
@@ -106,22 +114,13 @@ func (r *Runtime) ApplyBundle(ctx context.Context, bundle *config.Bundle) (Apply
 			restoreChannels()
 			return report, fmt.Errorf("apply: stop channel %q: %w", id, err)
 		}
+		touched[id] = struct{}{}
 	}
 
 	// Open the replacement connections synchronously so that a missing serial
 	// device or unreachable peer fails the publication before state changes.
 	openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	var preflighted []transport.Conn
-	handover := false
-	defer func() {
-		if handover {
-			return
-		}
-		for _, conn := range preflighted {
-			_ = conn.Close()
-		}
-	}()
 	for _, id := range restart {
 		cfg := desired[id]
 		if cfg.Conn == nil {
@@ -132,11 +131,26 @@ func (r *Runtime) ApplyBundle(ctx context.Context, bundle *config.Bundle) (Apply
 			restoreChannels()
 			return report, fmt.Errorf("apply: open channel %q: %w", id, err)
 		}
-		preflighted = append(preflighted, cfg.Conn)
+		preflighted[id] = cfg.Conn
 	}
 
+	forwardTouched, slaveTouched := false, false
 	compensate := func(cause error) (ApplyReport, error) {
-		r.compensate(ctx, old, plan, previous, touched)
+		closePreflight()
+		if slaveTouched {
+			r.stopSlave()
+		}
+		r.compensate(old, plan, previous, touched)
+		if forwardTouched {
+			if err := r.reconfigureForward(bundle, old); err != nil {
+				r.logger.Error("compensation: restore forwarding failed", "error", err)
+			}
+		}
+		if slaveTouched {
+			if err := r.startSlave(old); err != nil {
+				r.logger.Error("compensation: restore modbus slave failed", "error", err)
+			}
+		}
 		return report, cause
 	}
 
@@ -165,74 +179,55 @@ func (r *Runtime) ApplyBundle(ctx context.Context, bundle *config.Bundle) (Apply
 		if err := r.Scheduler.ReplaceChannel(cfg); err != nil {
 			return compensate(fmt.Errorf("apply: start channel %q: %w", id, err))
 		}
+		delete(preflighted, id)
+		touched[id] = struct{}{}
 	}
-	handover = true
-	// Forwarding and the Modbus slave are hot-swapped here once configured.
-	if err := r.applyAuxiliary(ctx, old, bundle, plan); err != nil {
-		return compensate(fmt.Errorf("apply: auxiliary components: %w", err))
+	if forwardReconfigure(old, bundle, plan) {
+		forwardTouched = true
+		if err := r.reconfigureForward(old, bundle); err != nil {
+			return compensate(fmt.Errorf("apply: forwarding: %w", err))
+		}
+	}
+	if plan.ModbusSlaveChanged {
+		slaveTouched = true
+		r.stopSlave()
+		if err := r.startSlave(bundle); err != nil {
+			return compensate(fmt.Errorf("apply: modbus slave: %w", err))
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return compensate(err)
 	}
 	r.bundle.Store(bundle)
 	return report, nil
 }
 
-// applyAuxiliary restarts forwarding targets and the Modbus slave. Channel and
-// automation state have already been swapped when it runs, so a failure here
-// restores the previous auxiliary components itself.
-func (r *Runtime) applyAuxiliary(_ context.Context, old, next *config.Bundle, plan config.Plan) error {
-	forwardSwapped := false
-	if forwardReconfigure(old, next, plan) {
-		if r.Forward == nil {
-			if err := r.startForward(next); err != nil {
-				return err
-			}
-		} else {
-			transform, err := r.buildTransformer(next)
-			if err != nil {
-				return err
-			}
-			force := plan.ScriptsChanged || old.System.NodeID != next.System.NodeID ||
-				old.System.ForwardQueueMaxMB != next.System.ForwardQueueMaxMB
-			if err := r.Forward.Reconfigure(next, transform, force); err != nil {
-				r.stopForward()
-				if restartErr := r.startForward(old); restartErr != nil {
-					r.logger.Error("compensation: restore forwarding failed", "error", restartErr)
-				}
-				return err
-			}
-		}
-		forwardSwapped = true
+func (r *Runtime) reconfigureForward(old, next *config.Bundle) error {
+	if r.Forward == nil {
+		return r.startForward(next)
 	}
-	if plan.ModbusSlaveChanged {
-		r.stopSlave()
-		if err := r.startSlave(next); err != nil {
-			if restartErr := r.startSlave(old); restartErr != nil {
-				r.logger.Error("compensation: restore modbus slave failed", "error", restartErr)
-			}
-			if forwardSwapped {
-				r.stopForward()
-				if restartErr := r.startForward(old); restartErr != nil {
-					r.logger.Error("compensation: restore forwarding failed", "error", restartErr)
-				}
-			}
-			return err
-		}
+	transform, err := r.buildTransformer(next)
+	if err != nil {
+		return err
 	}
-	return nil
+	return r.Forward.Reconfigure(next, transform, forwardDefaultsChanged(old, next))
 }
 
 func forwardReconfigure(old, next *config.Bundle, plan config.Plan) bool {
-	if plan.ScriptsChanged || len(plan.ForwardTargets.Added) != 0 ||
-		len(plan.ForwardTargets.Updated) != 0 || len(plan.ForwardTargets.Removed) != 0 {
-		return true
+	if !hasEnabledForwardTargets(old) && !hasEnabledForwardTargets(next) {
+		return false
 	}
-	if old == nil || next == nil {
-		return old != next
-	}
-	return old.System.NodeID != next.System.NodeID ||
+	return forwardDefaultsChanged(old, next) || len(plan.ForwardTargets.Added) != 0 ||
+		len(plan.ForwardTargets.Updated) != 0 || len(plan.ForwardTargets.Removed) != 0
+}
+
+func forwardDefaultsChanged(old, next *config.Bundle) bool {
+	return !reflect.DeepEqual(old.Scripts, next.Scripts) || old.System.NodeID != next.System.NodeID ||
 		old.System.ForwardQueueMaxMB != next.System.ForwardQueueMaxMB
 }
 
-func (r *Runtime) compensate(ctx context.Context, old *config.Bundle, plan config.Plan, previous map[string]scheduler.ChannelConfig, touched map[string]struct{}) {
+func (r *Runtime) compensate(old *config.Bundle, plan config.Plan, previous map[string]scheduler.ChannelConfig, touched map[string]struct{}) {
+	r.stopTouchedChannels(touched)
 	r.updates.Lock()
 	if err := r.Store.Rebind(old); err != nil {
 		r.logger.Error("compensation: rebind previous points failed", "error", err)
@@ -251,27 +246,31 @@ func (r *Runtime) compensate(ctx context.Context, old *config.Bundle, plan confi
 			r.logger.Error("compensation: restore rules failed", "error", err)
 		}
 	}
-	r.restoreChannels(ctx, previous, touched)
+	r.startPreviousChannels(previous, touched)
 }
 
-// restoreChannels restores previously running channels and removes channels
-// that did not exist before the failed publication.
-func (r *Runtime) restoreChannels(ctx context.Context, previous map[string]scheduler.ChannelConfig, touched map[string]struct{}) {
-	openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+func (r *Runtime) stopTouchedChannels(touched map[string]struct{}) {
+	for id := range touched {
+		if err := r.Scheduler.RemoveChannel(id); err != nil && !errors.Is(err, scheduler.ErrUnknownChannel) {
+			r.logger.Error("compensation: remove new channel failed", "channel_id", id, "error", err)
+		}
+	}
+}
+
+func (r *Runtime) startPreviousChannels(previous map[string]scheduler.ChannelConfig, touched map[string]struct{}) {
+	ctx, cancel := context.WithTimeout(r.lifetime, 10*time.Second)
 	defer cancel()
 	for id := range touched {
 		cfg, existed := previous[id]
 		if !existed {
-			if err := r.Scheduler.RemoveChannel(id); err != nil && !errors.Is(err, scheduler.ErrUnknownChannel) {
-				r.logger.Error("compensation: remove new channel failed", "channel_id", id, "error", err)
-			}
 			continue
 		}
-		if cfg.Conn == nil || cfg.Conn.Open(openCtx) != nil {
-			r.logger.Error("compensation: reopen previous channel failed", "channel_id", id)
-			continue
+		// A temporarily unavailable endpoint is still restored and retried by its worker.
+		if err := cfg.Conn.Open(ctx); err != nil {
+			r.logger.Warn("compensation: previous channel will reconnect", "channel_id", id, "error", err)
 		}
 		if err := r.Scheduler.ReplaceChannel(cfg); err != nil {
+			_ = cfg.Conn.Close()
 			r.logger.Error("compensation: restart previous channel failed", "channel_id", id, "error", err)
 		}
 	}

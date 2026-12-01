@@ -313,6 +313,30 @@ func TestReadQuantityLimits(t *testing.T) {
 	}
 }
 
+func TestReadPointQualityRegister(t *testing.T) {
+	bundle := testBundle()
+	bundle.ModbusSlave.Mappings[0].QualityRegister = intPtr(9200)
+	if issues := bundle.Validate(); len(issues) != 0 {
+		t.Fatalf("quality map rejected: %+v", issues)
+	}
+	store := newTestStore(t, bundle)
+	server, err := NewServer(Options{Bundle: bundle, Store: store, Controls: newFakeEngine()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pdu := []byte{byte(modbus.FCReadInputRegisters), 0x23, 0xf0, 0, 1}
+	readQuality := func(want uint16) {
+		t.Helper()
+		got := server.handlePDU(pdu)
+		if len(got) != 4 || binary.BigEndian.Uint16(got[2:]) != want {
+			t.Fatalf("quality response = %x, want %d", got, want)
+		}
+	}
+	readQuality(0)
+	store.MarkCommunicationLoss("ch_test", "dev_test")
+	readQuality(2)
+}
+
 func TestWriteRejections(t *testing.T) {
 	engine := newFakeEngine()
 	_, address := startTestServer(t, engine)

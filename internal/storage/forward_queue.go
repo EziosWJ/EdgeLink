@@ -29,7 +29,7 @@ func (s *Storage) EnqueueForward(ctx context.Context, targetID, msgID string, pa
 		at = time.Now()
 	}
 	data := bytes.Clone(payload)
-	result, err := s.write.ExecContext(ctx, `INSERT INTO forward_queue
+	result, err := s.execWrite(ctx, false, `INSERT INTO forward_queue
 		(target_id, msg_id, created_at, payload, payload_bytes, attempts, next_retry_at, last_error)
 		VALUES (?, ?, ?, ?, ?, 0, ?, '')`,
 		targetID, msgID, at.UnixMilli(), data, len(data), at.UnixMilli())
@@ -44,14 +44,14 @@ func (s *Storage) EnqueueForward(ctx context.Context, targetID, msgID string, pa
 	return id, nil
 }
 
-// FetchForward returns due messages for one target in FIFO order. Each returned
+// FetchForward returns the due prefix of one target's FIFO queue. Each returned
 // payload is a fresh copy owned by the caller.
 func (s *Storage) FetchForward(ctx context.Context, targetID string, now time.Time, limit int) ([]ForwardMessage, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT id, target_id, msg_id, created_at, payload,
 		payload_bytes, attempts, next_retry_at, last_error
 		FROM forward_queue
-		WHERE target_id = ? AND next_retry_at <= ?
-		ORDER BY id ASC LIMIT ?`, targetID, now.UnixMilli(), limit)
+		WHERE target_id = ?
+		ORDER BY id ASC LIMIT ?`, targetID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("storage: fetch forward queue: %w", err)
 	}
@@ -68,6 +68,9 @@ func (s *Storage) FetchForward(ctx context.Context, targetID string, now time.Ti
 			&message.PayloadBytes, &message.Attempts, &nextRetryAt, &message.LastError); err != nil {
 			return nil, fmt.Errorf("storage: fetch forward queue: %w", err)
 		}
+		if nextRetryAt > now.UnixMilli() {
+			break
+		}
 		message.CreatedAt = time.UnixMilli(createdAt).UTC()
 		message.NextRetryAt = time.UnixMilli(nextRetryAt).UTC()
 		message.Payload = bytes.Clone(payload)
@@ -82,7 +85,7 @@ func (s *Storage) FetchForward(ctx context.Context, targetID string, now time.Ti
 // AckForward deletes one acknowledged message. Deleting an already-acked
 // message is not an error.
 func (s *Storage) AckForward(ctx context.Context, id int64) error {
-	if _, err := s.write.ExecContext(ctx, `DELETE FROM forward_queue WHERE id = ?`, id); err != nil {
+	if _, err := s.execWrite(ctx, false, `DELETE FROM forward_queue WHERE id = ?`, id); err != nil {
 		s.recordWriteError(err)
 		return fmt.Errorf("storage: ack forward message: %w", err)
 	}
@@ -91,7 +94,7 @@ func (s *Storage) AckForward(ctx context.Context, id int64) error {
 
 // RetryForward records a failed attempt and schedules the next delivery.
 func (s *Storage) RetryForward(ctx context.Context, id int64, attempts int, nextRetryAt time.Time, lastError string) error {
-	if _, err := s.write.ExecContext(ctx, `UPDATE forward_queue
+	if _, err := s.execWrite(ctx, false, `UPDATE forward_queue
 		SET attempts = ?, next_retry_at = ?, last_error = ?
 		WHERE id = ?`, attempts, nextRetryAt.UnixMilli(), lastError, id); err != nil {
 		s.recordWriteError(err)
@@ -125,22 +128,21 @@ func (s *Storage) ForwardTargetBacklog(ctx context.Context, targetID string) (in
 // of evicted rows is added to the process-lifetime counter returned by
 // ForwardEvicted.
 func (s *Storage) EnforceForwardQuota(ctx context.Context, targetID string, maxItems int, maxBytes int64, globalMaxBytes int64) (int, error) {
-	tx, err := s.write.BeginTx(ctx, nil)
+	tx, endWrite, err := s.beginWrite(ctx, false)
 	if err != nil {
 		s.recordWriteError(err)
 		return 0, fmt.Errorf("storage: begin forward quota: %w", err)
 	}
+	defer endWrite()
 	evicted := 0
 	targetEvicted, err := enforceForwardQuota(ctx, tx, targetID, true, maxItems, maxBytes)
 	if err != nil {
-		_ = tx.Rollback()
 		s.recordWriteError(err)
 		return 0, err
 	}
 	evicted += targetEvicted
 	globalEvicted, err := enforceForwardQuota(ctx, tx, "", false, 0, globalMaxBytes)
 	if err != nil {
-		_ = tx.Rollback()
 		s.recordWriteError(err)
 		return 0, err
 	}

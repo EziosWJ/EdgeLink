@@ -131,6 +131,7 @@ func NewHandlerWithOptions(services Services) http.Handler {
 		mux.HandleFunc("/api/v1/config/draft/diff", requireMethod(http.MethodPost, c.diffDraft))
 		mux.HandleFunc("/api/v1/config/publish", requireMethod(http.MethodPost, c.publish))
 		mux.HandleFunc("/api/v1/config/revisions", requireMethod(http.MethodGet, c.revisions))
+		mux.HandleFunc("/api/v1/config/revisions/{revision}", requireMethod(http.MethodGet, c.getRevision))
 		mux.HandleFunc("/api/v1/config/rollback/{revision}", requireMethod(http.MethodPost, c.rollback))
 		mux.HandleFunc("/api/v1/config/export", requireMethod(http.MethodGet, c.export))
 		mux.HandleFunc("/api/v1/config/import", requireMethod(http.MethodPost, c.importBundle))

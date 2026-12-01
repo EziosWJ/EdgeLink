@@ -76,11 +76,11 @@ func (s *Storage) SaveDraft(ctx context.Context, schemaVersion int, baseRevision
 	if len(bytes.TrimSpace(payload)) == 0 {
 		return errors.New("storage: config payload is empty")
 	}
-	tx, err := s.write.BeginTx(ctx, nil)
+	tx, endWrite, err := s.beginWrite(ctx, false)
 	if err != nil {
 		return fmt.Errorf("storage: begin config draft save: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer endWrite()
 
 	var active int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision), 0) FROM config_revisions
@@ -108,13 +108,26 @@ func (s *Storage) SaveDraft(ctx context.Context, schemaVersion int, baseRevision
 	return nil
 }
 
+// RefreshDraft updates the draft after publication if it has not changed in the meantime.
+// A zero draft means no draft existed before publication.
+func (s *Storage) RefreshDraft(ctx context.Context, draft ConfigDraft, schemaVersion int, revision int64, payload []byte, updatedAt time.Time) error {
+	_, err := s.execWrite(ctx, true, `INSERT INTO config_draft (id, schema_version, base_revision, payload_json, updated_at)
+		SELECT 1, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM config_revisions WHERE revision = ? AND status = ?)
+		ON CONFLICT(id) DO UPDATE SET schema_version = excluded.schema_version, base_revision = excluded.base_revision,
+			payload_json = excluded.payload_json, updated_at = excluded.updated_at
+		WHERE config_draft.base_revision = ? AND config_draft.updated_at = ? AND config_draft.payload_json = ?`,
+		schemaVersion, revision, string(payload), unixMillis(updatedAt), revision, RevisionStatusActive,
+		draft.BaseRevision, unixMillis(draft.UpdatedAt), string(draft.Payload))
+	return err
+}
+
 // CreateRevision appends an immutable configuration snapshot and returns its
 // auto-incremented revision number. Payload bytes are stored verbatim.
 func (s *Storage) CreateRevision(ctx context.Context, schemaVersion int, payload []byte, comment, status string, createdAt time.Time) (int64, error) {
 	if err := validateRevisionInput(schemaVersion, payload, status); err != nil {
 		return 0, err
 	}
-	result, err := s.write.ExecContext(ctx, `INSERT INTO config_revisions
+	result, err := s.execWrite(ctx, true, `INSERT INTO config_revisions
 		(schema_version, payload_json, comment, status, created_at)
 		VALUES (?, ?, ?, ?, ?)`,
 		schemaVersion, string(payload), comment, status, unixMillis(createdAt))
@@ -132,11 +145,11 @@ func (s *Storage) CreateRevision(ctx context.Context, schemaVersion int, payload
 // ActivateRevision atomically supersedes the current active revision(s) and
 // marks the target revision active. Only the status column is updated.
 func (s *Storage) ActivateRevision(ctx context.Context, revision int64) error {
-	tx, err := s.write.BeginTx(ctx, nil)
+	tx, endWrite, err := s.beginWrite(ctx, true)
 	if err != nil {
 		return fmt.Errorf("storage: begin config revision activation: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer endWrite()
 
 	var exists int
 	err = tx.QueryRowContext(ctx, `SELECT 1 FROM config_revisions WHERE revision = ?`, revision).Scan(&exists)
@@ -165,7 +178,7 @@ func (s *Storage) ActivateRevision(ctx context.Context, revision int64) error {
 // MarkRevisionFailed marks one revision as failed, typically after a rollback
 // compensation. It returns ErrRevisionNotFound when the revision does not exist.
 func (s *Storage) MarkRevisionFailed(ctx context.Context, revision int64) error {
-	result, err := s.write.ExecContext(ctx, `UPDATE config_revisions SET status = ? WHERE revision = ?`,
+	result, err := s.execWrite(ctx, true, `UPDATE config_revisions SET status = ? WHERE revision = ?`,
 		RevisionStatusFailed, revision)
 	if err != nil {
 		s.recordWriteError(err)
@@ -240,11 +253,11 @@ func (s *Storage) EnsureFirstRevision(ctx context.Context, schemaVersion int, pa
 	if err := validateRevisionInput(schemaVersion, payload, RevisionStatusActive); err != nil {
 		return 0, false, err
 	}
-	tx, err := s.write.BeginTx(ctx, nil)
+	tx, endWrite, err := s.beginWrite(ctx, true)
 	if err != nil {
 		return 0, false, fmt.Errorf("storage: begin first config revision: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer endWrite()
 
 	var revision int64
 	err = tx.QueryRowContext(ctx, `SELECT revision FROM config_revisions WHERE status = ?

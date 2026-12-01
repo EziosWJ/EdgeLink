@@ -149,4 +149,84 @@ v0.6 T21–T23 已完成：
 - `make build-all` 生成 amd64/arm64/armv7 三个静态 ELF。
 - 专项覆盖：1000 条断网积压按序重放与 ACK 清零、目标间隔离、配额裁剪；MQTT 最小 Broker 与 httptest HTTP 的 ACK/重试/下行闭环；TCP/UDP `match`/`none` 与超时重放；从站读写、异常码与状态寄存器 0..4；草稿乐观锁、revision 状态迁移、仅通道 B 变更的 Diff；发布时通道 A 持续采集无中断、失败发布保留旧版本、回滚后运行态与版本一致；手动写审计与不重试；SSE 慢客户端零阻塞与抓包自动停止。
 - 模拟边界：转发与从站均为本地回环/Mock（HTTP `httptest`、最小 MQTT 3.1.1 Broker、TCP/UDP 回环、模拟 Modbus 主站与从站）；真实 Broker、真实 HTTP 服务、RS485/PLC、物理串口与 ARM 真机未验证。
-- 已知范围边界：历史策略与保留配额的发布热更新不在 T17–T23 工单范围，需重启生效；Modbus 从站仅 TCP，RTU Slave 未实现；质量寄存器映射在配置模型中无对应字段，质量通过状态寄存器与 REST 查询暴露。
+- 已知范围边界：历史策略与保留配额的发布热更新不在 T17–T23 工单范围，需重启生效；Modbus 从站仅 TCP，RTU Slave 未实现；质量寄存器映射在配置模型中无对应字段，质量通过状态寄存器与 REST 查询暴露。（注：工作区已补充可选的 `quality_register` 映射，见 v0.7 工作树改动。）
+
+## v0.7 完成：三架构静态交付与 GoDesk 真实联调（2026-12-01）
+
+本轮以 `docs/tickets/v0.7.md` 为范围，保留工作区已有的 v0.5/v0.6 硬化改动，在同一工作区完成 T24 → T25，并在 Linux amd64 上用真实 GoDesk 安装待发布插件 ZIP 做了联调验收。状态：**T24、T25 已通过**；完成依据为下列实测结果。
+
+### T24 三架构静态交付与服务包
+
+- `Makefile` 新增 `static-check`、`package-all` 和版本注入；产物位于 `dist/`：
+  - `edgelink-linux-amd64` 14 MB、`edgelink-linux-arm64` 13 MB、`edgelink-linux-armv7` 13 MB。
+  - 三个文件均为 `ELF ... statically linked ... stripped`；`readelf -d` 无 `NEEDED`。
+  - `edgelink-b4800dd-dirty-linux-{amd64,arm64,armv7}.tar.gz` 与 `SHA256SUMS` 已生成。
+- `deploy/systemd/edgelink.service`：`Restart=always`、`RestartSec=2`、`TimeoutStopSec=15`、`MemoryMax=128M`、`ProtectSystem=strict` + 数据目录可写；安装脚本按实际前缀/目录渲染占位符。
+- `deploy/openrc/edgelink`：`supervise-daemon`、`respawn_delay=2`、`respawn_max=0`、`term_timeout=15`、`command_user` 和日志目录检查。
+- `deploy/install.sh`：离线安装/升级；升级前用新二进制的 `backup` 子命令对 `edgelink.db` 做 `VACUUM INTO` 热备份，备份失败即中止；保留已有配置、数据目录和旧二进制（`edgelink.previous`）；支持 `--destdir` 无 root 演练。
+- 验证：
+  - `systemd-analyze verify` 对渲染后的打包单元退出码 0；`sh -n deploy/openrc/edgelink` 通过。
+  - 使用发布 tar 包在 `--destdir` 下完成“首次安装 → 启动生成数据库 → 再次升级”，升级自动生成 77,824 字节热备份。
+  - 未在本机安装 system-wide systemd/OpenRC 服务：沙箱拒绝持久化服务安装；OpenRC 运行时也不可用。服务脚本目前只有语法/单元校验和 staging 安装证据，真实守护运行待目标机复验。
+
+### T25 CLI、联调手册与 ext-edgelink 接入
+
+EdgeLink：
+- 新增 `edgelink backup -db ... -out ...`（`VACUUM INTO`，校验 `integrity_check`、行数不回退和快照内 active revision 有效）、`edgelink export-config`（配置文件或数据库 active/指定 revision）、`edgelink validate -config ...`。
+- `internal/storage/backup.go` 增加热备份与只读 revision 读取；新增 `GET /api/v1/config/revisions/{revision}` 返回版本快照，供插件版本查看/差异使用。
+- 新增 `cmd/modbussim`（两个模拟 Modbus TCP 通道）和 `examples/two-channel-config.json`，用于 v0.7 验收。
+- 新增 `docs/godesk-integration.md`：Core 安装/升级、systemd/OpenRC、CLI、插件 ZIP 安装与 `coreApiUrl`、API 示例、备份恢复、故障排查和验收摘要。
+
+ext-edgelink（`0.2.0`，ZIP `de.jianwang.edgelink-0.2.0.zip`，5,148,176 字节，SHA256 `d9b2bba84f09eef72240b6003d75ac7a17c11330169fdad5d7cb18e58efc8c66`）：
+- `lua/init.lua` 改为同源代理：浏览器 `../api/*` → `coreApiUrl/api/v1/*`；GET 读取超时 4 s、写操作 15 s；Core 不可达返回 502 `CORE_OFFLINE`。
+- `web/services/http-adapter.js` 对接真实 Core 并归一化为既有视图契约：health/metrics、topology、设备详情/测点、诊断报文、草稿/校验/差异/发布/回滚/版本快照、故障/审计/配额、模板/规则/从站/转发只读视图；新增 tick（1 s）与诊断 frames 短轮询（1.2 s，离开页面停止）。
+- 默认使用真实适配器：GoDesk / Extension Host 的 `/extensions/<id>/web` 路径直接走真实 Core；原始静态开发页默认 Mock，`?adapter=http` 可强制真实，`?adapter=mock`/`?mock=1` 可强制 Mock。真实模式隐藏 Mock 场景切换与插件内服务启停，改为提示由 systemd/OpenRC 管理。
+- 设备编辑仅开放名称；保存完整 `config` + `base_revision`；409 时保留输入、自动合并/刷新共享草稿并显示冲突说明，操作者确认后重提。
+- 诊断支持通道/设备/方向/结果/FC/关键字筛选；离开页面后轮询停止。
+- 联调中修复的四个真实问题：
+  1. 经 Lua 代理时 Core 离线表现为 502 `CORE_OFFLINE`，原适配器只识别网络错误；现已把 502–504/`CORE_OFFLINE` 映射为离线横幅。
+  2. 慢请求下壳层每次 tick 重入刷新，`shellSeq` 使所有结果被丢弃，离线横幅无法出现；已加单飞刷新与排队。
+  3. 诊断页恢复计数器 `let` 误放在 view 工厂 `return` 之后，会触发 TDZ；已移到返回前。
+  4. 静态开发页与 GoDesk 插件页默认适配器冲突；现按 `/extensions/<id>/web` 路径判定真实适配器，原始静态页保留 Mock，既有前端测试无需改动。
+
+### 正式验收结果（Linux amd64 / WSL2）
+
+环境：GoDesk `dev (aecf2da)`（`make build`，内嵌 Extension-Host `6a4edc8` 源码）、插件 `0.2.0`、Core 工作树二进制；Core 与 GoDesk 均 `127.0.0.1`，Core 8080、GoDesk 5010，两个 `modbussim` 通道 1502/1503。
+
+1. **实时监控**：通过 GoDesk 扩展 API 安装 `de.jianwang.edgelink-0.2.0.zip` 并启用（与扩展页“安装 ZIP/启用”同一后端），再从 GoDesk 扩展窗口打开插件；运行概览显示 Simulator A/B 两个通道、2 台设备、8 个测点全部 `good`；电压 230 V、温度 25 °C、计数递增。截图与证据记录在 `/tmp/accept-overview.png`、`/tmp/godesk-acceptance-evidence.json`。
+2. **通信诊断**：初始加载 84 帧真实 TX/RX 报文；按 `ch_a` 筛选后 48 行全部为 Simulator A，按 `dev_b` 筛选后 50 行全部为 Channel B meter；离开诊断页后 3 s 内 frames 请求数 11→11，短轮询已停止。
+3. **Core 离线/恢复**：停止 Core 进程后插件出现“核心服务离线”横幅；重启后横幅消失，`/health` 恢复 `ok`（PID 1715655 → 1715982），测点继续刷新。
+4. **设备改名与发布/回滚**：`dev_a` 改名 → 草稿 1 项变更 → 校验通过 → 差异显示名称字段 → 发布 Rev #1→#2 → 回滚 Rev #3；回滚后名称恢复。发布/回滚期间两通道保持在线；同一环境的功能复跑另测得 ch_b 事务 308→315，证明无关通道持续采集。
+5. **409 重提**：保持设备编辑弹窗，外部发布使运行版本到 Rev #4；保存旧基线返回 409，弹窗保留输入“Channel A meter (GoDesk 409)”并显示刷新说明；操作者确认后重提、发布到 Rev #5，最终名称生效。
+6. **管理端退出不影响采集**：关闭插件页面后 5 s，Core PID 1715982 不变，uptime 25→30 s，采样时间 11:45:50→11:45:55，计数 57→62，ch_a/ch_b 事务 11/13→16/18。停止 GoDesk 后再等 5 s：PID 仍为 1715982，uptime 37 s，采样时间 11:46:03，计数 70，事务 24/25。重启 GoDesk 后插件自动恢复 `enabled/running`，重新打开显示 Rev #5，`dev_a.pt_voltage=230`（`good`），`pageErrors=[]`。
+7. **热备份恢复**：Core 运行中执行 `backup` 生成 98,304 字节快照（active Rev #5、5 条 revision、1 条成功的控制执行、2 条 `manual_tx` 故障/写审计）。以该文件（`/tmp/restore3/data/edgelink.db`）在独立数据目录启动 Core 8082：active 配置与设备名一致、5 条版本历史一致、2 条 `manual_tx` 审计存在，`pt_voltage=230`、`pt_counter=97` 均为 `good`。
+8. **门禁**：`go test -count=1 -race ./...`（补跑两次通过）、`go vet ./...`、`CGO_ENABLED=0 go test -count=1 ./...` 全部通过；`make package-all` 三架构静态构建成功；`./dist/edgelink-linux-amd64 validate -config examples/basic-config.json` 退出码 0。
+
+### 验收补记（2026-12-01 12:50–12:58）
+
+验收会话在最终文档同步前中断；本轮补跑并核对：
+
+- 插件最终 ZIP SHA256 为 `d9b2bba84f09eef72240b6003d75ac7a17c11330169fdad5d7cb18e58efc8c66`（5,148,176 字节）；GoDesk 验收数据目录内已安装的 `data-client.js`、`http-adapter.js`、`lua/init.lua`、`manifest.json` 与 ZIP 逐文件一致，证据对应当前待发布包。
+- 全量 `go test -count=1 -race ./...` 复跑两次通过。首轮曾在 `internal/scheduler` 的 `TestDisconnectedChannelBacksOffWithoutBlockingAnother` 出现一次 3 s 等待超时；该用例单跑 5 连、包级 `-count=5` 与随后全量复跑均通过，判定为竞态模式下的时序抖动，非产品回归。
+- `go vet ./...`、`CGO_ENABLED=0 go test -count=1 ./...` 通过；`sha256sum -c dist/SHA256SUMS` 三包 OK；`systemd-analyze verify` 对渲染后的打包单元退出码 0；`ext validate` 插件 ZIP 通过。
+- 三个发布 ELF 再次确认 `statically linked`、`readelf -d` 无 `NEEDED`；amd64 tar 包内二进制与 `dist/edgelink-linux-amd64` SHA256 一致，包内 `deploy/install.sh` 与工作区一致。
+- 验收用 Core、GoDesk `:5010` 与两个 `modbussim` 已停止，`:8080/:8082/:5010/:1502/:1503` 释放；预置 GoDesk `:5000` 未改动。
+
+### 产物位置
+
+- Core：`dist/edgelink-linux-{amd64,arm64,armv7}`、`dist/edgelink-b4800dd-dirty-linux-*.tar.gz`、`dist/SHA256SUMS`。
+- 部署：`deploy/install.sh`、`deploy/systemd/edgelink.service`、`deploy/openrc/edgelink`。
+- 验收配置与工具：`examples/two-channel-config.json`、`cmd/modbussim/`。
+- 插件：`../ext-edgelink/dist/de.jianwang.edgelink-0.2.0.zip`。
+- 手册：`docs/godesk-integration.md`。
+
+### 仍待实测 / 明确边界
+
+- ARM64/ARMv7 仅交叉编译与静态链接检查，未在真机运行；OpenRC 仅 `sh -n`，未在 OpenRC 主机启动；systemd 单元仅 `systemd-analyze verify` 与 staging 安装，未在本机安装为系统服务。
+- 现场设备为 `modbussim` 模拟，真实 RS485/PLC、物理串口未验证。
+- 插件只按单编辑者共享草稿验收；同一运行版本下的并行草稿仍可能互相覆盖。
+- 插件仅接入运行概览、设备管理、通信诊断和“设备改名”配置流；模板/规则/数据管理/转发/从站/系统设置的写交互、控制执行、手动发报文、抓包和 SSE 订阅未接入，页面保留入口并按实际能力展示。
+- Core 未提供逐转发目标运行态；概览中的转发目标状态为配置推断。Core API 仍无鉴权，仅监听回环地址，远程部署需反向代理与访问控制。
+- 真实历史写入/大规模数据下的备份恢复未覆盖（本次仅验证配置 revision 与手动写审计）；GoDesk 与插件仅在上述版本组合联调。
+- 插件 ZIP 通过 GoDesk 扩展 API 安装（`POST /api/v1/extensions`）并在扩展窗口打开；GoDesk 文件选择器安装路径未单独点击验证，但它调用同一后端端点。
+- 本轮改动提交到 EdgeLink `main`；EdgeLink 工作区同时包含此前未提交的 v0.5/v0.6 硬化改动（一并提交），`ext-edgelink` 的插件 0.2.0 改动提交到其 `main`。`.claude/` 与既有 worktree 未触碰。

@@ -72,6 +72,26 @@ func assertNoChanges(t *testing.T, plan Plan) {
 	}
 }
 
+func TestDiffDeviceTemplateAutomation(t *testing.T) {
+	old := diffTestBundle()
+	next := diffTestBundle()
+	next.Templates[0].Rules = []Rule{{ID: "rule_meter"}}
+	next.Templates[0].Scripts = []Script{{ID: "script_meter", Source: "return"}}
+	plan := Diff(old, next)
+	if !plan.RulesChanged || !plan.ScriptsChanged {
+		t.Fatalf("template automation was omitted from diff: %+v", plan)
+	}
+
+	old = next
+	next = diffTestBundle()
+	next.Templates[0] = old.Templates[0]
+	next.Devices[1].Enabled = false
+	plan = Diff(old, next)
+	if !plan.RulesChanged || !plan.ScriptsChanged {
+		t.Fatalf("disabled device automation was omitted from diff: %+v", plan)
+	}
+}
+
 func TestDiffDeviceChangeOnlyAffectsItsChannel(t *testing.T) {
 	t.Run("instance field", func(t *testing.T) {
 		newBundle := diffTestBundle()

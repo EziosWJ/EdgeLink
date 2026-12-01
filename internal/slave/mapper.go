@@ -153,13 +153,14 @@ func (m *mappingEntry) readable() bool { return m.access == "ro" || m.access == 
 // mapper owns the immutable mapped address space plus live status words. The
 // RWMutex protects lookup structures; status values carry their own locks.
 type mapper struct {
-	mu       sync.RWMutex
-	spaces   [spaceCount][]*mappingEntry
-	statusAt map[uint16]*statusRegister
+	mu        sync.RWMutex
+	spaces    [spaceCount][]*mappingEntry
+	statusAt  map[uint16]*statusRegister
+	qualityAt map[uint16]*mappingEntry
 }
 
 func newMapper(bundle *config.Bundle, store *point.Store) (*mapper, error) {
-	m := &mapper{statusAt: make(map[uint16]*statusRegister)}
+	m := &mapper{statusAt: make(map[uint16]*statusRegister), qualityAt: make(map[uint16]*mappingEntry)}
 	var problems []error
 	fail := func(format string, args ...any) {
 		problems = append(problems, fmt.Errorf(format, args...))
@@ -241,12 +242,21 @@ func newMapper(bundle *config.Bundle, store *point.Store) (*mapper, error) {
 		if (mapping.Access == "wo" || mapping.Access == "rw") && (sp == spaceInput || sp == spaceDiscrete) {
 			fail("%s.access: %s space is read-only", path, mapping.RegisterType)
 		}
-		if mapping.Access == "ro" || mapping.Access == "rw" || mapping.SourcePoint != "" {
+		if mapping.Access == "ro" || mapping.Access == "rw" || mapping.SourcePoint != "" || mapping.QualityRegister != nil {
 			device, pointID, ok := resolvePointRef(mapping.SourcePoint, store)
 			if !ok {
 				fail("%s.source_point: unknown point %q", path, mapping.SourcePoint)
 			} else {
 				entry.sourceDevice, entry.sourcePoint = device, pointID
+			}
+		}
+		if addr := mapping.QualityRegister; addr != nil {
+			field := path + ".quality_register"
+			if *addr < 0 || *addr >= addressSpace {
+				fail("%s: quality register must be in 0..65535", field)
+			} else {
+				intervals[spaceInput] = append(intervals[spaceInput], mappedInterval{*addr, *addr + 1, field})
+				m.qualityAt[uint16(*addr)] = entry
 			}
 		}
 
@@ -499,11 +509,17 @@ func (m *mapper) read(req modbus.Request, store *point.Store) ([]byte, error) {
 		return data, nil
 	default:
 		data := make([]byte, 2*int(req.Quantity))
-		for address, register := range m.statusAt {
-			if int(address) < start || int(address) >= end {
-				continue
+		for address := start; address < end; address++ {
+			word := data[2*(address-start):]
+			if register := m.statusAt[uint16(address)]; register != nil {
+				binary.BigEndian.PutUint16(word, register.get())
 			}
-			binary.BigEndian.PutUint16(data[2*(int(address)-start):], register.get())
+			if sp == spaceInput {
+				if entry := m.qualityAt[uint16(address)]; entry != nil {
+					value, _ := store.Get(entry.sourceDevice, entry.sourcePoint)
+					binary.BigEndian.PutUint16(word, qualityCode(value.Quality))
+				}
+			}
 		}
 		for _, entry := range overlapRange(m.spaces[sp], start, end) {
 			if !entry.readable() || entry.sourceDevice == "" {
@@ -520,6 +536,23 @@ func (m *mapper) read(req modbus.Request, store *point.Store) ([]byte, error) {
 			copy(data[destination:destination+2*(to-from)], encoded[source:source+2*(to-from)])
 		}
 		return data, nil
+	}
+}
+
+func qualityCode(quality point.Quality) uint16 {
+	switch quality {
+	case point.QualityGood:
+		return 0
+	case point.QualityBadComm:
+		return 2
+	case point.QualityInvalid:
+		return 3
+	case point.QualityStale:
+		return 4
+	case point.QualityPaused:
+		return 5
+	default:
+		return 1
 	}
 }
 

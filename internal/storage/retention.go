@@ -139,7 +139,7 @@ func (r *Retention) Prune(ctx context.Context) error {
 func (r *Retention) pruneHistoryExpired(ctx context.Context, now time.Time) error {
 	cutoff := now.Add(-r.config.HistoryRetention).UnixMilli()
 	for {
-		result, err := r.storage.write.ExecContext(ctx, `DELETE FROM point_history WHERE id IN (
+		result, err := r.storage.execWrite(ctx, false, `DELETE FROM point_history WHERE id IN (
 			SELECT id FROM point_history WHERE ts_ms < ? ORDER BY ts_ms ASC LIMIT ?)`,
 			cutoff, r.config.BatchSize)
 		if err != nil {
@@ -165,7 +165,7 @@ func (r *Retention) pruneHistorySize(ctx context.Context) error {
 		if size <= r.config.HistoryMaxBytes {
 			return nil
 		}
-		result, err := r.storage.write.ExecContext(ctx, `DELETE FROM point_history WHERE id IN (
+		result, err := r.storage.execWrite(ctx, false, `DELETE FROM point_history WHERE id IN (
 			SELECT id FROM point_history ORDER BY ts_ms ASC LIMIT ?)`, r.config.BatchSize)
 		if err != nil {
 			r.storage.recordWriteError(err)
@@ -198,23 +198,23 @@ func (r *Retention) historyBytes(ctx context.Context) (int64, error) {
 func (r *Retention) pruneAudit(ctx context.Context, now time.Time) error {
 	var errs []error
 	cutoff := now.Add(-r.config.AuditRetention).UnixMilli()
-	if _, err := r.storage.write.ExecContext(ctx,
+	if _, err := r.storage.execWrite(ctx, false,
 		`DELETE FROM control_executions WHERE created_at < ?`, cutoff); err != nil {
 		r.storage.recordWriteError(err)
 		errs = append(errs, fmt.Errorf("retention: prune expired controls: %w", err))
 	}
-	if _, err := r.storage.write.ExecContext(ctx,
+	if _, err := r.storage.execWrite(ctx, false,
 		`DELETE FROM fault_events WHERE ts_ms < ?`, cutoff); err != nil {
 		r.storage.recordWriteError(err)
 		errs = append(errs, fmt.Errorf("retention: prune expired faults: %w", err))
 	}
-	if _, err := r.storage.write.ExecContext(ctx, `DELETE FROM control_executions WHERE exec_id IN (
+	if _, err := r.storage.execWrite(ctx, false, `DELETE FROM control_executions WHERE exec_id IN (
 		SELECT exec_id FROM control_executions ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?)`,
 		r.config.AuditMaxRows); err != nil {
 		r.storage.recordWriteError(err)
 		errs = append(errs, fmt.Errorf("retention: cap control rows: %w", err))
 	}
-	if _, err := r.storage.write.ExecContext(ctx, `DELETE FROM fault_events WHERE id IN (
+	if _, err := r.storage.execWrite(ctx, false, `DELETE FROM fault_events WHERE id IN (
 		SELECT id FROM fault_events ORDER BY ts_ms DESC, id DESC LIMIT -1 OFFSET ?)`,
 		r.config.FaultMaxRows); err != nil {
 		r.storage.recordWriteError(err)

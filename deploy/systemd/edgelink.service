@@ -1,0 +1,30 @@
+[Unit]
+Description=EdgeLink industrial edge gateway
+Documentation=https://github.com/EziosWJ/EdgeLink
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@EDGELINK_USER@
+Group=@EDGELINK_GROUP@
+ExecStart=@EDGELINK_BIN@ -config @EDGELINK_CONFIG_DIR@/config.json -data @EDGELINK_DATA_DIR@ -listen 127.0.0.1:8080
+WorkingDirectory=@EDGELINK_DATA_DIR@
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+# Suggested steady-state cap for 64 devices; raise it if RSS approaches the cap.
+MemoryMax=128M
+LimitNOFILE=65536
+
+# The installer creates the configuration and data directories; the service
+# only writes the data directory. Do not add StateDirectory= here: absolute
+# paths are rejected by systemd, and the installer supports custom paths.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=@EDGELINK_DATA_DIR@
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,30 @@
+#!/sbin/openrc-run
+
+description="EdgeLink industrial edge gateway"
+name="edgelink"
+
+command="@EDGELINK_BIN@"
+command_args="-config @EDGELINK_CONFIG_DIR@/config.json -data @EDGELINK_DATA_DIR@ -listen 127.0.0.1:8080"
+command_user="@EDGELINK_USER@:@EDGELINK_GROUP@"
+directory="@EDGELINK_DATA_DIR@"
+
+# supervise-daemon restarts the gateway two seconds after an unexpected exit
+# and never gives up (respawn_max=0); it also stops the process group on a
+# normal service stop.
+supervisor="supervise-daemon"
+respawn_delay=2
+respawn_max=0
+term_timeout=15
+
+output_log="@EDGELINK_LOG_DIR@/edgelink.log"
+error_log="@EDGELINK_LOG_DIR@/edgelink.log"
+
+depend() {
+	need net
+	after firewall
+}
+
+start_pre() {
+	checkpath --directory --owner "@EDGELINK_USER@:@EDGELINK_GROUP@" --mode 0750 \
+		"@EDGELINK_DATA_DIR@" "@EDGELINK_LOG_DIR@"
+}

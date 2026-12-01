@@ -836,6 +836,15 @@ func (v *validator) slave(slave ModbusSlave) {
 			spaces[m.RegisterType] = append(spaces[m.RegisterType], mappedInterval{m.Address, m.Address + width, p + ".address"})
 		}
 		v.mapping(m, p)
+		if addr := m.QualityRegister; addr != nil {
+			field := p + ".quality_register"
+			if *addr < 0 || *addr >= addressSpace {
+				v.fail("address_range", field, "quality register must be in 0..65535")
+			} else {
+				spaces["input"] = append(spaces["input"], mappedInterval{*addr, *addr + 1, field})
+				occupied[*addr] = true
+			}
+		}
 		if binding := m.ControlBinding; binding != nil {
 			field := p + ".control_binding.status_register"
 			if addr := binding.StatusRegister; addr != nil {
@@ -898,7 +907,7 @@ func (v *validator) mapping(m SlaveMapping, path string) {
 	if write && (m.RegisterType == "input" || m.RegisterType == "discrete") {
 		v.fail("invalid_access", path+".access", "%s space is read-only", m.RegisterType)
 	}
-	if m.Access == "ro" || m.Access == "rw" || m.SourcePoint != "" {
+	if m.Access == "ro" || m.Access == "rw" || m.SourcePoint != "" || m.QualityRegister != nil {
 		v.pointRef(m.SourcePoint, path+".source_point", nil)
 	}
 

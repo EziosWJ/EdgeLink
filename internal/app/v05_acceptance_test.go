@@ -119,7 +119,12 @@ func TestV05ManualWriteNeverRetries(t *testing.T) {
 	bundle := v05Bundle(port)
 	timeout := 100
 	bundle.Channels[0].Timing.ReadTimeoutMS = timeout
-	rt, err := app.NewRuntime(t.Context(), bundle, nil)
+	persistence, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer persistence.Close()
+	rt, err := app.NewRuntime(t.Context(), bundle, nil, app.WithStorage(persistence))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,6 +139,28 @@ func TestV05ManualWriteNeverRetries(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	if writes.Load() != 1 {
 		t.Fatalf("manual write was retried: %d wire writes", writes.Load())
+	}
+}
+
+func TestManualWriteRequiresPersistentAudit(t *testing.T) {
+	var writes atomic.Int32
+	port, _ := v03Slave(t, func(request []byte) []byte {
+		if request[7] == byte(modbus.FCWriteSingleRegister) {
+			writes.Add(1)
+			return slices.Clone(request)
+		}
+		return v03ReadReply(request, 1)
+	})
+	rt, err := app.NewRuntime(t.Context(), v05Bundle(port), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	_, err = rt.ManualTX(t.Context(), api.ManualTXRequest{
+		ChannelID: "ch_tcp", SlaveID: 1, FunctionCode: 6, Quantity: 1, DataHex: "0001",
+	})
+	if !errors.Is(err, api.ErrManualUnavailable) || writes.Load() != 0 {
+		t.Fatalf("manual write without audit returned %v and sent %d writes", err, writes.Load())
 	}
 }
 

@@ -67,6 +67,10 @@ func Diff(oldBundle, newBundle *Bundle) Plan {
 	newTemplates := deviceTemplateIndex(newBundle.Templates)
 	oldDevices := deviceIndex(oldBundle.Devices)
 	newDevices := deviceIndex(newBundle.Devices)
+	oldRules, oldScripts := deviceAutomation(oldBundle, oldTemplates)
+	newRules, newScripts := deviceAutomation(newBundle, newTemplates)
+	plan.RulesChanged = plan.RulesChanged || !reflect.DeepEqual(oldRules, newRules)
+	plan.ScriptsChanged = plan.ScriptsChanged || !reflect.DeepEqual(oldScripts, newScripts)
 	plan.Devices = diffByID(oldDevices, newDevices, func(oldDevice, newDevice DeviceInstance) bool {
 		if !reflect.DeepEqual(oldDevice, newDevice) {
 			return false
@@ -102,6 +106,39 @@ func Diff(oldBundle, newBundle *Bundle) Plan {
 		sort.Strings(plan.AffectedChannels)
 	}
 	return plan
+}
+
+type deviceScripts struct {
+	scripts []Script
+	tasks   []string
+}
+
+func deviceAutomation(bundle *Bundle, templates map[templateRef]*DeviceTemplate) (map[string][]Rule, map[string]deviceScripts) {
+	rules := make(map[string][]Rule)
+	scripts := make(map[string]deviceScripts)
+	channels := channelIndex(bundle.Channels)
+	for _, device := range bundle.Devices {
+		if !device.Enabled || !channels[device.ChannelID].Enabled {
+			continue
+		}
+		template := templates[templateRef{device.TemplateID, device.TemplateVersion}]
+		if template == nil {
+			continue
+		}
+		if len(template.Rules) > 0 {
+			rules[device.ID] = template.Rules
+		}
+		automation := deviceScripts{scripts: template.Scripts}
+		for _, task := range template.Tasks {
+			if task.Mode == "conditional" {
+				automation.tasks = append(automation.tasks, task.ID)
+			}
+		}
+		if len(automation.scripts) > 0 || len(automation.tasks) > 0 {
+			scripts[device.ID] = automation
+		}
+	}
+	return rules, scripts
 }
 
 // diffByID compares two ID-indexed collections and returns sorted ID lists.

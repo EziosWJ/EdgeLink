@@ -20,6 +20,53 @@ func openTestStorage(t *testing.T) *Storage {
 	return s
 }
 
+func TestWriteGatePrioritizesQueuedCriticalWrite(t *testing.T) {
+	var gate writeGate
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	release, err := gate.acquire(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := make(chan string, 2)
+	acquire := func(name string, critical bool) {
+		done, err := gate.acquire(ctx, critical)
+		if err == nil {
+			order <- name
+			done()
+		}
+	}
+	go acquire("history", false)
+	go acquire("audit", true)
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		gate.mu.Lock()
+		criticalWaiting := gate.critical != 0
+		gate.mu.Unlock()
+		if criticalWaiting {
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			release()
+			t.Fatal("audit did not queue")
+		}
+	}
+	release()
+	for _, want := range []string{"audit", "history"} {
+		select {
+		case got := <-order:
+			if got != want {
+				t.Fatalf("next writer = %q, want %q", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("writer %q did not run", want)
+		}
+	}
+}
+
 func TestOpenAppliesSchemaAndReopensIdempotently(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir)
@@ -74,8 +121,8 @@ func TestOpenAppliesSchemaAndReopensIdempotently(t *testing.T) {
 	}
 	defer reopened.Close()
 	var applied int
-	if err := reopened.read.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&applied); err != nil || applied != 1 {
-		t.Fatalf("reopened migration rows = %d, %v, want 1", applied, err)
+	if err := reopened.read.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&applied); err != nil || applied != 2 {
+		t.Fatalf("reopened migration rows = %d, %v, want 2", applied, err)
 	}
 	if err := reopened.InsertHistory(context.Background(), []HistoryRow{{
 		TSMS: time.Now().UnixMilli(), DeviceID: "dev", PointID: "pt", DataType: "uint16",

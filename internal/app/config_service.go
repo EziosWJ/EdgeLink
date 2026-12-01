@@ -37,31 +37,47 @@ func NewPublisher(runtime *Runtime, persistence *storage.Storage, logger *slog.L
 // On any apply failure the runtime is compensated and the revision is marked
 // failed; the previous active revision keeps serving.
 func (p *Publisher) Publish(ctx context.Context, bundle *config.Bundle, comment string) (api.PublishView, error) {
-	if p == nil || p.runtime == nil {
-		return api.PublishView{}, api.ErrConfigStorage
-	}
-	return p.publish(ctx, bundle, comment, p.runtime.CurrentBundle())
+	return p.publish(ctx, bundle, comment, nil, false)
 }
 
-// publish validates bundle, optionally against the published version used for
-// template-upgrade compatibility. Rollbacks pass a nil published bundle because
-// the target revision is self-contained.
-func (p *Publisher) publish(ctx context.Context, bundle *config.Bundle, comment string, published *config.Bundle) (api.PublishView, error) {
+func (p *Publisher) publish(ctx context.Context, bundle *config.Bundle, comment string, draft *storage.ConfigDraft, rollback bool) (api.PublishView, error) {
 	if p == nil || p.runtime == nil || p.storage == nil {
 		return api.PublishView{}, api.ErrConfigStorage
 	}
 	if bundle == nil {
 		return api.PublishView{}, fmt.Errorf("%w: bundle is required", api.ErrConfigInvalid)
 	}
+	candidate := *bundle
+	bundle = &candidate
+	release, err := p.runtime.Controls.BeginPublish(ctx)
+	if err != nil {
+		return api.PublishView{}, err
+	}
+	defer release()
 	old := p.runtime.CurrentBundle()
+	var activeRevision int64
+	if old != nil {
+		activeRevision = old.Revision
+	}
+	if draft != nil && draft.BaseRevision != activeRevision {
+		return api.PublishView{}, fmt.Errorf("%w: draft targets revision %d, active is %d",
+			storage.ErrRevisionConflict, draft.BaseRevision, activeRevision)
+	}
+	published := old
+	if rollback {
+		published = nil
+		currentDraft, _, err := p.storage.GetDraft(ctx)
+		if err != nil {
+			return api.PublishView{}, fmt.Errorf("%w: read draft before rollback: %w", api.ErrConfigStorage, err)
+		}
+		draft = &currentDraft
+	}
 	view := validateBundle(bundle, published)
 	if !view.Valid {
 		return api.PublishView{}, &api.ValidationError{View: view}
 	}
 	plan := config.Diff(old, bundle)
 
-	release := p.runtime.Controls.BeginPublish()
-	defer release()
 	waitCtx, cancel := context.WithTimeout(ctx, publishControlWait)
 	defer cancel()
 	if err := p.waitForControls(waitCtx, old, bundle, plan); err != nil {
@@ -98,6 +114,15 @@ func (p *Publisher) publish(ctx context.Context, bundle *config.Bundle, comment 
 		_ = p.storage.MarkRevisionFailed(context.WithoutCancel(ctx), revision)
 		return api.PublishView{}, fmt.Errorf("%w: activate revision: %v", api.ErrConfigStorage, err)
 	}
+	if draft != nil {
+		payload, err := json.Marshal(bundle)
+		if err == nil {
+			err = p.storage.RefreshDraft(context.WithoutCancel(ctx), *draft, bundle.SchemaVersion, revision, payload, time.Now())
+		}
+		if err != nil {
+			p.logger.Warn("rebase published draft", "revision", revision, "error", err)
+		}
+	}
 	return api.PublishView{
 		Revision: revision, Status: storage.RevisionStatusActive, Comment: comment,
 		Summary: api.ApplySummary{
@@ -117,6 +142,12 @@ func (p *Publisher) waitForControls(ctx context.Context, old, next *config.Bundl
 	watched := make(map[string]struct{})
 	affected := make(map[string]struct{}, len(plan.AffectedChannels))
 	for _, id := range plan.AffectedChannels {
+		affected[id] = struct{}{}
+	}
+	for _, id := range plan.Channels.Removed {
+		affected[id] = struct{}{}
+	}
+	for _, id := range plan.Channels.Added {
 		affected[id] = struct{}{}
 	}
 	for _, bundle := range []*config.Bundle{old, next} {
@@ -140,6 +171,12 @@ func (p *Publisher) waitForControls(ctx context.Context, old, next *config.Bundl
 				break
 			}
 			if _, ok := watched[device]; ok {
+				pending = true
+				break
+			}
+		}
+		for _, channel := range p.runtime.Controls.ManualChannels() {
+			if _, ok := affected[channel]; ok {
 				pending = true
 				break
 			}
@@ -241,21 +278,21 @@ func validateBundle(bundle, published *config.Bundle) api.ValidationView {
 	return view
 }
 
-func (s *ConfigService) loadDraftBundle(ctx context.Context) (*config.Bundle, int64, error) {
+func (s *ConfigService) loadDraftBundle(ctx context.Context) (*config.Bundle, storage.ConfigDraft, error) {
 	draft, found, err := s.storage.GetDraft(ctx)
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: %v", api.ErrConfigStorage, err)
+		return nil, draft, fmt.Errorf("%w: %v", api.ErrConfigStorage, err)
 	}
 	if !found {
-		return nil, 0, api.ErrConfigNotFound
+		return nil, draft, api.ErrConfigNotFound
 	}
 	var bundle config.Bundle
 	if err := json.Unmarshal(draft.Payload, &bundle); err != nil {
-		return nil, 0, &api.ValidationError{View: api.ValidationView{Errors: []config.Issue{{
+		return nil, draft, &api.ValidationError{View: api.ValidationView{Errors: []config.Issue{{
 			Code: "invalid_json", Path: "", Severity: "error", Message: err.Error(),
 		}}}}
 	}
-	return &bundle, draft.BaseRevision, nil
+	return &bundle, draft, nil
 }
 
 func (s *ConfigService) ValidateDraft(ctx context.Context) (api.ValidationView, error) {
@@ -275,25 +312,11 @@ func (s *ConfigService) DiffDraft(ctx context.Context) (config.Plan, error) {
 }
 
 func (s *ConfigService) Publish(ctx context.Context, comment string) (api.PublishView, error) {
-	bundle, baseRevision, err := s.loadDraftBundle(ctx)
+	bundle, draft, err := s.loadDraftBundle(ctx)
 	if err != nil {
 		return api.PublishView{}, err
 	}
-	active := s.runtime.CurrentBundle()
-	if active == nil || baseRevision != active.Revision {
-		return api.PublishView{}, fmt.Errorf("%w: draft targets revision %d, active is %d",
-			storage.ErrRevisionConflict, baseRevision, active.Revision)
-	}
-	view, err := s.publisher.Publish(ctx, bundle, comment)
-	if err != nil {
-		return api.PublishView{}, err
-	}
-	// Keep the draft in step with the new active revision. The publication has
-	// already succeeded, so a draft write failure must not be reported as one.
-	if payload, encodeErr := json.Marshal(bundle); encodeErr == nil {
-		_ = s.storage.SaveDraft(ctx, bundle.SchemaVersion, view.Revision, payload, time.Now())
-	}
-	return view, nil
+	return s.publisher.publish(ctx, bundle, comment, &draft, false)
 }
 
 func (s *ConfigService) Rollback(ctx context.Context, revision int64) (api.PublishView, error) {
@@ -310,14 +333,7 @@ func (s *ConfigService) Rollback(ctx context.Context, revision int64) (api.Publi
 			Code: "invalid_revision_payload", Path: "", Severity: "error", Message: err.Error(),
 		}}}}
 	}
-	view, err := s.publisher.publish(ctx, &bundle, fmt.Sprintf("rollback to revision %d", revision), nil)
-	if err != nil {
-		return api.PublishView{}, err
-	}
-	if payload, encodeErr := json.Marshal(bundle); encodeErr == nil {
-		_ = s.storage.SaveDraft(ctx, bundle.SchemaVersion, view.Revision, payload, time.Now())
-	}
-	return view, nil
+	return s.publisher.publish(ctx, &bundle, fmt.Sprintf("rollback to revision %d", revision), nil, true)
 }
 
 func (s *ConfigService) ListRevisions(ctx context.Context, limit int, beforeRevision int64) (api.RevisionPage, error) {
@@ -336,6 +352,20 @@ func (s *ConfigService) ListRevisions(ctx context.Context, limit int, beforeRevi
 		page.NextCursor = fmt.Sprint(page.Items[len(page.Items)-1].Revision)
 	}
 	return page, nil
+}
+
+func (s *ConfigService) GetRevision(ctx context.Context, revision int64) (api.RevisionDetailView, error) {
+	record, found, err := s.storage.GetRevision(ctx, revision)
+	if err != nil {
+		return api.RevisionDetailView{}, fmt.Errorf("%w: %v", api.ErrConfigStorage, err)
+	}
+	if !found {
+		return api.RevisionDetailView{}, api.ErrConfigNotFound
+	}
+	return api.RevisionDetailView{
+		Revision: record.Revision, SchemaVersion: record.SchemaVersion, Status: record.Status,
+		Comment: record.Comment, CreatedAt: record.CreatedAt, Payload: json.RawMessage(record.Payload),
+	}, nil
 }
 
 func (s *ConfigService) Export(_ context.Context, redactSecrets bool) ([]byte, error) {

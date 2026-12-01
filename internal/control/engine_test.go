@@ -157,6 +157,42 @@ func expectControlFinished(t *testing.T, eng *Engine, id string) Execution {
 	}
 }
 
+func TestManualWriteSharesControlAdmissionAndAudit(t *testing.T) {
+	sched := &controlScheduler{jobs: make(chan scheduler.SubmitRequest)}
+	audit := &tracedAudit{MemoryAuditStore: NewMemoryAuditStore()}
+	engine := testControl(t, point.QualityGood, sched, audit)
+	request := modbus.Request{SlaveID: 1, Function: modbus.FCWriteSingleRegister, Quantity: 1, Data: []byte{0, 7}}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := engine.ManualWrite(ctx, "tcp", "", request)
+		done <- err
+	}()
+	var job scheduler.SubmitRequest
+	select {
+	case job = <-sched.jobs:
+	case <-ctx.Done():
+		t.Fatal("manual write did not reach scheduler")
+	}
+	if job.Kind != scheduler.JobManual || job.Priority != scheduler.PriorityManual || !job.NoRetry {
+		t.Fatalf("unexpected manual write job: %+v", job)
+	}
+	if got := audit.history(); !slices.Equal(got, []Status{StatusAccepted}) {
+		t.Fatalf("audit before dispatch = %v", got)
+	}
+	if _, err := engine.Execute(ctx, controlRequest("meter", "during-manual")); !errors.Is(err, ErrControlBusy) {
+		t.Fatalf("control during manual write returned %v", err)
+	}
+	job.ResultCh <- modbus.TransactionResult{}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := audit.history(); !slices.Equal(got, []Status{StatusAccepted, StatusSucceeded}) {
+		t.Fatalf("audit after dispatch = %v", got)
+	}
+}
+
 func TestControlAdmissionGates(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

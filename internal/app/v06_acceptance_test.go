@@ -251,6 +251,57 @@ func TestV06PublishFailureRestoresPreviousChannels(t *testing.T) {
 	v06AwaitGood(t, rt, "dev_b")
 }
 
+func TestV06PublishFailureAfterDeviceSwapRestoresOwnership(t *testing.T) {
+	portA, _ := v03Slave(t, func(request []byte) []byte { return v03ReadReply(request, 7) })
+	portB, _ := v03Slave(t, func(request []byte) []byte { return v03ReadReply(request, 8) })
+	busy, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	persistence, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer persistence.Close()
+	old := v06Bundle(portA, portB)
+	old.Revision = 1
+	payload, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := persistence.EnsureFirstRevision(t.Context(), 1, payload, "initial", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := app.NewRuntime(t.Context(), old, nil, app.WithStorage(persistence))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	v06AwaitGood(t, rt, "dev_a")
+	v06AwaitGood(t, rt, "dev_b")
+
+	next := v06Bundle(portA, portB)
+	next.Devices[0].ChannelID, next.Devices[1].ChannelID = "ch_b", "ch_a"
+	next.ModbusSlave = config.ModbusSlave{Enabled: true, UnitID: 1, ListenAddr: busy.Addr().String()}
+	if _, err := app.NewPublisher(rt, persistence, nil).Publish(t.Context(), next, "occupied slave listener"); err == nil {
+		t.Fatal("publish succeeded with an occupied slave listener")
+	}
+	since := time.Now()
+	deadline := since.Add(3 * time.Second)
+	for {
+		a, _ := rt.Store.Get("dev_a", "pt_value")
+		b, _ := rt.Store.Get("dev_b", "pt_value")
+		if a.SampledAt.After(since) && b.SampledAt.After(since) && a.EngValue == uint16(7) && b.EngValue == uint16(8) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("device assignments were not restored: dev_a=%+v dev_b=%+v", a, b)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func closedPort(t *testing.T) int {
 	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")

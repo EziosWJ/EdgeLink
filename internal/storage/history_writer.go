@@ -473,27 +473,25 @@ func (s *Storage) InsertHistory(ctx context.Context, rows []HistoryRow) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	tx, err := s.write.BeginTx(ctx, nil)
+	tx, endWrite, err := s.beginWrite(ctx, false)
 	if err != nil {
 		return fmt.Errorf("storage: begin history transaction: %w", err)
 	}
+	defer endWrite()
 	statement, err := tx.PrepareContext(ctx, `INSERT INTO point_history
 		(ts_ms, device_id, point_id, data_type, value_num, value_text, quality)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
-		_ = tx.Rollback()
 		return fmt.Errorf("storage: prepare history insert: %w", err)
 	}
 	for _, row := range rows {
 		if _, err := statement.ExecContext(ctx, row.TSMS, row.DeviceID, row.PointID, row.DataType,
 			row.ValueNum, row.ValueText, row.Quality); err != nil {
 			statement.Close()
-			_ = tx.Rollback()
 			return fmt.Errorf("storage: insert history: %w", err)
 		}
 	}
 	if err := statement.Close(); err != nil {
-		_ = tx.Rollback()
 		return fmt.Errorf("storage: close history statement: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

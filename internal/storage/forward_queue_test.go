@@ -8,6 +8,43 @@ import (
 	"time"
 )
 
+func TestForwardFIFOAcrossRestartDuringBackoff(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	now := time.Now()
+	head, err := s.EnqueueForward(ctx, "fwd_a", "first", []byte("first"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EnqueueForward(ctx, "fwd_a", "second", []byte("second"), now); err != nil {
+		t.Fatal(err)
+	}
+	due := now.Add(time.Minute)
+	if err := s.RetryForward(ctx, head, 1, due, "offline"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if messages, err := reopened.FetchForward(ctx, "fwd_a", now, 10); err != nil || len(messages) != 0 {
+		t.Fatalf("queue skipped the head during backoff: %+v, %v", messages, err)
+	}
+	messages, err := reopened.FetchForward(ctx, "fwd_a", due, 10)
+	if err != nil || len(messages) != 2 || messages[0].MsgID != "first" || messages[1].MsgID != "second" {
+		t.Fatalf("queue did not resume in order: %+v, %v", messages, err)
+	}
+}
+
 func TestForwardQueueEnqueueFetchAckRetry(t *testing.T) {
 	s := openTestStorage(t)
 	ctx := context.Background()

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/EziosWJ/EdgeLink/internal/api"
+	"github.com/EziosWJ/EdgeLink/internal/control"
 	"github.com/EziosWJ/EdgeLink/internal/modbus"
 	"github.com/EziosWJ/EdgeLink/internal/scheduler"
 	"github.com/EziosWJ/EdgeLink/internal/storage"
@@ -78,42 +79,59 @@ func (r *Runtime) ManualTX(ctx context.Context, req api.ManualTXRequest) (api.Ma
 	if channelID == "" {
 		return result, fmt.Errorf("%w: channel_id or a configured device_id is required", api.ErrManualInvalid)
 	}
-	if write && r.Storage != nil {
+	submitCtx, cancel := context.WithTimeout(ctx, manualTXWait)
+	defer cancel()
+	var tx modbus.TransactionResult
+	if write {
+		if r.Storage == nil {
+			return result, fmt.Errorf("%w: audit storage unavailable", api.ErrManualUnavailable)
+		}
 		entry := manualAuditEntry{
 			ChannelID: channelID, DeviceID: deviceID, SlaveID: req.SlaveID,
 			FunctionCode: req.FunctionCode, Address: req.Address, Quantity: req.Quantity,
 			DataHex: req.DataHex, Result: "requested",
 		}
-		if err := r.recordManualAudit(context.WithoutCancel(ctx), channelID, entry); err != nil {
-			return result, fmt.Errorf("%w: audit storage unavailable: %v", api.ErrManualUnavailable, err)
+		if err := r.recordManualAudit(submitCtx, channelID, entry); err != nil {
+			return result, fmt.Errorf("%w: audit storage unavailable: %w", api.ErrManualUnavailable, err)
 		}
-	}
-	results := make(chan modbus.TransactionResult, 1)
-	submitCtx, cancel := context.WithTimeout(ctx, manualTXWait)
-	defer cancel()
-	if err := r.Scheduler.Submit(submitCtx, scheduler.SubmitRequest{
-		ChannelID: channelID, DeviceID: deviceID, Kind: scheduler.JobManual,
-		Priority: scheduler.PriorityManual, Request: request, NoRetry: write, ResultCh: results,
-	}); err != nil {
+		tx, err = r.Controls.ManualWrite(submitCtx, channelID, deviceID, request)
+		entry.Result, entry.MayHaveSent = "completed", tx.MayHaveSent
 		switch {
-		case errors.Is(err, scheduler.ErrUnknownChannel), errors.Is(err, scheduler.ErrLinkDown),
-			errors.Is(err, scheduler.ErrDeviceOffline), errors.Is(err, scheduler.ErrQueueFull):
-			return result, fmt.Errorf("%w: %v", api.ErrManualUnavailable, err)
-		default:
-			return result, fmt.Errorf("%w: %v", api.ErrManualInvalid, err)
+		case err != nil:
+			entry.Result, entry.Error = "failed", err.Error()
+		case tx.Err != nil:
+			entry.Result, entry.Error = "failed", tx.Err.Error()
+		case tx.Response.ExceptionCode != 0:
+			entry.Result = fmt.Sprintf("exception:0x%02x", tx.Response.ExceptionCode)
+		}
+		if auditErr := r.recordManualAudit(context.WithoutCancel(ctx), channelID, entry); auditErr != nil {
+			r.logger.Warn("record manual TX outcome", "channel_id", channelID, "error", auditErr)
+		}
+	} else {
+		results := make(chan modbus.TransactionResult, 1)
+		err = r.Scheduler.Submit(submitCtx, scheduler.SubmitRequest{
+			ChannelID: channelID, DeviceID: deviceID, Kind: scheduler.JobManual,
+			Priority: scheduler.PriorityManual, Request: request, ResultCh: results,
+		})
+		if err == nil {
+			select {
+			case tx = <-results:
+			case <-submitCtx.Done():
+				return result, fmt.Errorf("%w: %w", api.ErrManualTimeout, submitCtx.Err())
+			}
 		}
 	}
-	var tx modbus.TransactionResult
-	select {
-	case tx = <-results:
-	case <-submitCtx.Done():
-		if write && r.Storage != nil {
-			entry := manualAuditEntry{ChannelID: channelID, DeviceID: deviceID, SlaveID: req.SlaveID,
-				FunctionCode: req.FunctionCode, Address: req.Address, Quantity: req.Quantity,
-				DataHex: req.DataHex, Result: "timeout", Error: "scheduler result timed out", MayHaveSent: true}
-			_ = r.recordManualAudit(context.WithoutCancel(ctx), channelID, entry)
+	if err != nil {
+		switch {
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+			return result, fmt.Errorf("%w: %w", api.ErrManualTimeout, err)
+		case errors.Is(err, control.ErrControlBusy), errors.Is(err, control.ErrStorageUnavailable),
+			errors.Is(err, scheduler.ErrUnknownChannel), errors.Is(err, scheduler.ErrLinkDown),
+			errors.Is(err, scheduler.ErrDeviceOffline), errors.Is(err, scheduler.ErrQueueFull):
+			return result, fmt.Errorf("%w: %w", api.ErrManualUnavailable, err)
+		default:
+			return result, fmt.Errorf("%w: %w", api.ErrManualInvalid, err)
 		}
-		return result, fmt.Errorf("%w: %v", api.ErrManualTimeout, submitCtx.Err())
 	}
 	result = api.ManualTXResult{
 		SlaveID: req.SlaveID, FunctionCode: req.FunctionCode,
@@ -121,19 +139,8 @@ func (r *Runtime) ManualTX(ctx context.Context, req api.ManualTXRequest) (api.Ma
 		DurationMS: float64(tx.Duration) / float64(time.Millisecond),
 		RawTXHex:   hex.EncodeToString(tx.RawTX), RawRXHex: hex.EncodeToString(tx.RawRX),
 	}
-	if write && r.Storage != nil {
-		entry := manualAuditEntry{ChannelID: channelID, DeviceID: deviceID, SlaveID: req.SlaveID,
-			FunctionCode: req.FunctionCode, Address: req.Address, Quantity: req.Quantity,
-			DataHex: req.DataHex, Result: "completed", MayHaveSent: tx.MayHaveSent}
-		if tx.Err != nil {
-			entry.Result, entry.Error = "failed", tx.Err.Error()
-		} else if tx.Response.ExceptionCode != 0 {
-			entry.Result = fmt.Sprintf("exception:0x%02x", tx.Response.ExceptionCode)
-		}
-		_ = r.recordManualAudit(context.WithoutCancel(ctx), channelID, entry)
-	}
 	if tx.Err != nil {
-		if errors.Is(tx.Err, context.DeadlineExceeded) {
+		if errors.Is(tx.Err, context.DeadlineExceeded) || errors.Is(tx.Err, context.Canceled) {
 			return result, fmt.Errorf("%w: %v", api.ErrManualTimeout, tx.Err)
 		}
 		return result, fmt.Errorf("%w: %v", api.ErrManualUnavailable, tx.Err)
@@ -142,9 +149,6 @@ func (r *Runtime) ManualTX(ctx context.Context, req api.ManualTXRequest) (api.Ma
 }
 
 func (r *Runtime) recordManualAudit(ctx context.Context, channelID string, entry manualAuditEntry) error {
-	if r.Storage == nil {
-		return nil
-	}
 	message, err := json.Marshal(entry)
 	if err != nil {
 		return err

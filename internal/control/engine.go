@@ -35,6 +35,7 @@ type Engine struct {
 	// publisher waits for in-flight sequences and applies a new bundle.
 	pause   chan struct{}
 	active  map[string]struct{}
+	manual  map[string]struct{}
 	runs    sync.WaitGroup
 	scripts ScriptInvoker
 }
@@ -53,7 +54,7 @@ func NewEngine(ctx context.Context, bundle *config.Bundle, sched Scheduler, poin
 	e := &Engine{
 		ctx: ctx, cancel: cancel, scheduler: sched, points: points, audit: audit,
 		devices: make(map[string]deviceTarget), active: make(map[string]struct{}),
-		pause: make(chan struct{}, 1),
+		pause: make(chan struct{}, 1), manual: make(map[string]struct{}),
 	}
 	if len(scripts) == 1 {
 		e.scripts = scripts[0]
@@ -117,15 +118,26 @@ func (e *Engine) IsBusy(deviceID string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	_, busy := e.active[deviceID]
-	return busy
+	_, manual := e.manual[e.devices[deviceID].channel]
+	return busy || manual
 }
 
 // BeginPublish blocks new control admissions until the returned release
 // function is called. Accepted sequences keep running. The publisher uses it
 // so that no new control can start during a configuration swap.
-func (e *Engine) BeginPublish() (release func()) {
-	e.pause <- struct{}{}
-	return func() { <-e.pause }
+func (e *Engine) BeginPublish(ctx context.Context) (release func(), err error) {
+	return e.beginAdmission(ctx)
+}
+
+func (e *Engine) beginAdmission(ctx context.Context) (func(), error) {
+	select {
+	case e.pause <- struct{}{}:
+		return func() { <-e.pause }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-e.ctx.Done():
+		return nil, e.ctx.Err()
+	}
 }
 
 // SetScriptInvoker attaches the script runtime after construction. It must
@@ -157,15 +169,14 @@ func (e *Engine) List() ([]Execution, error) {
 // Execute checks the gates and synchronously creates the accepted audit record.
 // The request context applies to admission. Accepted work uses the engine context.
 func (e *Engine) Execute(ctx context.Context, request ExecuteRequest) (Execution, error) {
-	select {
-	case e.pause <- struct{}{}:
-		defer func() { <-e.pause }()
-	case <-ctx.Done():
+	release, err := e.beginAdmission(ctx)
+	if err != nil {
 		return reject(Execution{
 			IdempotencyKey: request.IdempotencyKey, Source: request.Source, DeviceID: request.DeviceID,
 			ControlTemplateID: request.ControlTemplateID, CreatedAt: time.Now(),
-		}, "Canceled", ctx.Err())
+		}, "Canceled", err)
 	}
+	defer release()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -216,6 +227,9 @@ func (e *Engine) Execute(ctx context.Context, request ExecuteRequest) (Execution
 		return reject(record, "PreconditionFailed", fmt.Errorf("%w: %w", ErrPrecondition, err))
 	}
 	if _, busy := e.active[request.DeviceID]; busy {
+		return reject(record, "ControlBusy", ErrControlBusy)
+	}
+	if _, busy := e.manual[device.channel]; busy {
 		return reject(record, "ControlBusy", ErrControlBusy)
 	}
 	if err := e.admissionContext(ctx); err != nil {

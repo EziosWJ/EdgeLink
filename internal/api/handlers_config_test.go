@@ -74,6 +74,17 @@ func (f *fakeConfigService) ListRevisions(context.Context, int, int64) (Revision
 	return f.revisions, nil
 }
 
+func (f *fakeConfigService) GetRevision(context.Context, int64) (RevisionDetailView, error) {
+	if f.revisions.Items == nil {
+		return RevisionDetailView{}, ErrConfigNotFound
+	}
+	item := f.revisions.Items[0]
+	return RevisionDetailView{
+		Revision: item.Revision, SchemaVersion: item.SchemaVersion, Status: item.Status,
+		Comment: item.Comment, CreatedAt: item.CreatedAt, Payload: json.RawMessage(`{"schema_version":1}`),
+	}, nil
+}
+
 func (f *fakeConfigService) Export(context.Context, bool) ([]byte, error) {
 	return f.exported, f.exportErr
 }
@@ -218,6 +229,15 @@ func TestConfigExportImportAndRevisions(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(string(body), `"next_cursor":"3"`) ||
 		!strings.Contains(string(body), `"revision":3`) {
 		t.Fatalf("revisions = %d %s", status, body)
+	}
+	status, body = doConfig(t, server, http.MethodGet, "/api/v1/config/revisions/3", "")
+	if status != http.StatusOK || !strings.Contains(string(body), `"payload"`) ||
+		!strings.Contains(string(body), `"revision":3`) {
+		t.Fatalf("revision detail = %d %s", status, body)
+	}
+	status, _ = doConfig(t, server, http.MethodGet, "/api/v1/config/revisions/0", "")
+	if status != http.StatusBadRequest {
+		t.Fatalf("revision detail with 0 = %d", status)
 	}
 	service.importErr = errors.New("boom")
 	status, _ = doConfig(t, server, http.MethodPost, "/api/v1/config/import", `{"schema_version":1}`)

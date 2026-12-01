@@ -27,6 +27,7 @@ type ConfigService interface {
 	Publish(context.Context, string) (PublishView, error)
 	Rollback(context.Context, int64) (PublishView, error)
 	ListRevisions(context.Context, int, int64) (RevisionPage, error)
+	GetRevision(context.Context, int64) (RevisionDetailView, error)
 	Export(context.Context, bool) ([]byte, error)
 	Import(context.Context, json.RawMessage) (DraftView, error)
 }
@@ -79,6 +80,17 @@ type RevisionPage struct {
 	Items      []RevisionView `json:"items"`
 	NextCursor string         `json:"next_cursor"`
 	HasMore    bool           `json:"has_more"`
+}
+
+// RevisionDetailView is one revision together with its stored bundle. It is
+// read-only and lets management clients inspect or diff a historical version.
+type RevisionDetailView struct {
+	Revision      int64           `json:"revision"`
+	SchemaVersion int             `json:"schema_version"`
+	Status        string          `json:"status"`
+	Comment       string          `json:"comment"`
+	CreatedAt     time.Time       `json:"created_at"`
+	Payload       json.RawMessage `json:"payload"`
 }
 
 var (
@@ -205,6 +217,20 @@ func (h configHandlers) revisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, page)
+}
+
+func (h configHandlers) getRevision(w http.ResponseWriter, r *http.Request) {
+	revision, err := strconv.ParseInt(r.PathValue("revision"), 10, 64)
+	if err != nil || revision < 1 {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "revision must be a positive integer")
+		return
+	}
+	view, err := h.service.GetRevision(r.Context(), revision)
+	if err != nil {
+		writeConfigError(w, err, nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (h configHandlers) rollback(w http.ResponseWriter, r *http.Request) {

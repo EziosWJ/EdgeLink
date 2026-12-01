@@ -445,6 +445,7 @@ Modbus 标准为大端（Big-Endian）。多字节/多寄存器类型通过统�
       "byte_order": "ABCD",
       "access": "ro",
       "source_point": "dev_meter_01.pt_voltage_a",
+      "quality_register": 9100,
       "scale": 10.0,
       "offset": 0
     },

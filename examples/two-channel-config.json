@@ -1,0 +1,152 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "system": {
+    "node_id": "gw-godesk-01",
+    "history_retention_days": 7,
+    "history_max_mb": 256,
+    "forward_queue_max_mb": 64,
+    "diag_ring_capacity": 2000
+  },
+  "channels": [
+    {
+      "id": "ch_a",
+      "name": "Simulator A",
+      "enabled": true,
+      "mode": "tcp",
+      "network": {
+        "host": "127.0.0.1",
+        "port": 1502,
+        "connect_timeout_ms": 2000,
+        "idle_timeout_ms": 60000
+      },
+      "timing": {
+        "inter_tx_gap_ms": 50,
+        "read_timeout_ms": 500,
+        "write_timeout_ms": 1000,
+        "read_retries": 1,
+        "offline_fail_threshold": 3,
+        "offline_probe_interval_ms": 5000,
+        "reconnect_backoff_min_ms": 1000,
+        "reconnect_backoff_max_ms": 30000
+      }
+    },
+    {
+      "id": "ch_b",
+      "name": "Simulator B",
+      "enabled": true,
+      "mode": "tcp",
+      "network": {
+        "host": "127.0.0.1",
+        "port": 1503,
+        "connect_timeout_ms": 2000,
+        "idle_timeout_ms": 60000
+      },
+      "timing": {
+        "inter_tx_gap_ms": 50,
+        "read_timeout_ms": 500,
+        "write_timeout_ms": 1000,
+        "read_retries": 1,
+        "offline_fail_threshold": 3,
+        "offline_probe_interval_ms": 5000,
+        "reconnect_backoff_min_ms": 1000,
+        "reconnect_backoff_max_ms": 30000
+      }
+    }
+  ],
+  "templates": [
+    {
+      "id": "tpl_meter",
+      "version": "1.0.0",
+      "name": "Acceptance meter",
+      "tasks": [
+        {
+          "id": "task_read",
+          "name": "Read registers",
+          "enabled": true,
+          "mode": "periodic",
+          "interval_ms": 1000,
+          "function_code": 3,
+          "start_address": 0,
+          "quantity": 4,
+          "priority": "normal"
+        }
+      ],
+      "points": [
+        {
+          "id": "pt_voltage",
+          "name": "Voltage",
+          "task_id": "task_read",
+          "address": 0,
+          "data_type": "uint16",
+          "byte_order": "ABCD",
+          "scale": 0.1,
+          "unit": "V",
+          "stale_after_ms": 5000
+        },
+        {
+          "id": "pt_counter",
+          "name": "Counter",
+          "task_id": "task_read",
+          "address": 1,
+          "data_type": "uint32",
+          "byte_order": "ABCD",
+          "stale_after_ms": 5000
+        },
+        {
+          "id": "pt_temp",
+          "name": "Temperature",
+          "task_id": "task_read",
+          "address": 3,
+          "data_type": "uint16",
+          "byte_order": "ABCD",
+          "scale": 0.1,
+          "unit": "C",
+          "stale_after_ms": 5000
+        }
+      ],
+      "virtual_points": [
+        {
+          "id": "vpt_high_voltage",
+          "name": "High voltage",
+          "data_type": "bool",
+          "source": "expression",
+          "expression": "pt_voltage > 250",
+          "depends_on": ["pt_voltage"]
+        }
+      ],
+      "control_templates": [],
+      "rules": [],
+      "scripts": []
+    }
+  ],
+  "devices": [
+    {
+      "id": "dev_a",
+      "name": "Channel A meter",
+      "enabled": true,
+      "channel_id": "ch_a",
+      "slave_id": 1,
+      "template_id": "tpl_meter",
+      "template_version": "1.0.0"
+    },
+    {
+      "id": "dev_b",
+      "name": "Channel B meter",
+      "enabled": true,
+      "channel_id": "ch_b",
+      "slave_id": 1,
+      "template_id": "tpl_meter",
+      "template_version": "1.0.0"
+    }
+  ],
+  "rules": [],
+  "scripts": [],
+  "forward_targets": [],
+  "modbus_slave": {
+    "enabled": false,
+    "listen_addr": "0.0.0.0:5020",
+    "unit_id": 1,
+    "mappings": []
+  }
+}
