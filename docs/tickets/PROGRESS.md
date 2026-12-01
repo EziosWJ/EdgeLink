@@ -229,4 +229,4 @@ ext-edgelink（`0.2.0`，ZIP `de.jianwang.edgelink-0.2.0.zip`，5,148,176 字节
 - Core 未提供逐转发目标运行态；概览中的转发目标状态为配置推断。Core API 仍无鉴权，仅监听回环地址，远程部署需反向代理与访问控制。
 - 真实历史写入/大规模数据下的备份恢复未覆盖（本次仅验证配置 revision 与手动写审计）；GoDesk 与插件仅在上述版本组合联调。
 - 插件 ZIP 通过 GoDesk 扩展 API 安装（`POST /api/v1/extensions`）并在扩展窗口打开；GoDesk 文件选择器安装路径未单独点击验证，但它调用同一后端端点。
-- 本轮改动提交到 EdgeLink `main`；EdgeLink 工作区同时包含此前未提交的 v0.5/v0.6 硬化改动（一并提交），`ext-edgelink` 的插件 0.2.0 改动提交到其 `main`。`.claude/` 与既有 worktree 未触碰。
+- 本轮改动提交到 EdgeLink `main`（`df6ec8a`）；EdgeLink 工作区同时包含此前未提交的 v0.5/v0.6 硬化改动（一并提交），`ext-edgelink` 的插件 0.2.0 改动提交到其 `main`（`8e0a77a`）。`.claude/` 与既有 worktree 未触碰。
