@@ -1,0 +1,245 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "system": {
+    "node_id": "gw-feeder-iiia",
+    "history_retention_days": 7,
+    "history_max_mb": 256,
+    "forward_queue_max_mb": 64,
+    "diag_ring_capacity": 2000
+  },
+  "channels": [
+    {
+      "id": "ch_feeder_rtu",
+      "name": "馈电保护器 RS485",
+      "enabled": true,
+      "mode": "rtu",
+      "timing": {
+        "inter_tx_gap_ms": 50,
+        "read_timeout_ms": 500,
+        "write_timeout_ms": 1000,
+        "read_retries": 1,
+        "offline_fail_threshold": 3,
+        "offline_probe_interval_ms": 5000,
+        "reconnect_backoff_min_ms": 1000,
+        "reconnect_backoff_max_ms": 30000
+      },
+      "serial": {
+        "device": "/dev/ttyUSB0",
+        "baud_rate": 9600,
+        "data_bits": 8,
+        "parity": "E",
+        "stop_bits": 1
+      }
+    }
+  ],
+  "templates": [
+    {
+      "id": "tpl_feeder_iiia",
+      "version": "1.0.0",
+      "name": "馈电保护器 IIIA",
+      "description": "Modbus RTU 示例模板。故障查询索引开放范围为 0，刷新时序和历史索引需实机验证。",
+      "tasks": [
+        {
+          "id": "status",
+          "name": "采集当前故障代号",
+          "enabled": true,
+          "mode": "periodic",
+          "interval_ms": 1000,
+          "function_code": 3,
+          "start_address": 8166,
+          "quantity": 1
+        }
+      ],
+      "points": [
+        {
+          "id": "current_fault_code",
+          "name": "当前故障代号",
+          "address": 8166,
+          "data_type": "uint16",
+          "task_id": "status"
+        }
+      ],
+      "virtual_points": [],
+      "control_templates": [
+        {
+          "id": "query_fault",
+          "name": "查询故障",
+          "show_as_query": true,
+          "params": [
+            {
+              "name": "index",
+              "label": "故障索引",
+              "type": "uint16",
+              "required": true,
+              "default": 0,
+              "min": 0,
+              "max": 0
+            }
+          ],
+          "steps": [
+            {
+              "id": "select_fault",
+              "type": "modbus_write",
+              "function_code": 16,
+              "address": 8120,
+              "data_type": "uint16",
+              "value_expr": "params.index"
+            },
+            {
+              "id": "read_fault",
+              "type": "modbus_read",
+              "function_code": 3,
+              "address": 8121,
+              "quantity": 16,
+              "read_fields": [
+                {
+                  "id": "fault_code",
+                  "name": "故障代号",
+                  "address": 8121,
+                  "data_type": "uint16",
+                  "enum_map": {
+                    "1": "漏电闭锁",
+                    "2": "欠压",
+                    "3": "过流",
+                    "4": "短路",
+                    "5": "选漏",
+                    "6": "不平衡",
+                    "7": "FLASH 故障",
+                    "8": "漏电动作",
+                    "9": "电流断相",
+                    "10": "电压断相",
+                    "11": "瓦斯闭锁",
+                    "12": "风电闭锁",
+                    "13": "过电压",
+                    "14": "相敏短路",
+                    "15": "系统故障",
+                    "16": "真空管粘连",
+                    "17": "真空管击穿",
+                    "18": "合闸失败",
+                    "19": "通讯失败",
+                    "20": "选漏",
+                    "21": "温度过高",
+                    "22": "信号短路",
+                    "23": "远方分励",
+                    "24": "维修状态",
+                    "25": "温度超标",
+                    "26": "漏电动作"
+                  }
+                },
+                {
+                  "id": "fault_voltage_a",
+                  "name": "A 相故障电压",
+                  "address": 8122,
+                  "data_type": "uint16",
+                  "unit": "V"
+                },
+                {
+                  "id": "fault_voltage_b",
+                  "name": "B 相故障电压",
+                  "address": 8123,
+                  "data_type": "uint16",
+                  "unit": "V"
+                },
+                {
+                  "id": "fault_voltage_c",
+                  "name": "C 相故障电压",
+                  "address": 8124,
+                  "data_type": "uint16",
+                  "unit": "V"
+                },
+                {
+                  "id": "fault_current_a",
+                  "name": "A 相故障电流",
+                  "address": 8125,
+                  "data_type": "uint16",
+                  "unit": "A"
+                },
+                {
+                  "id": "fault_current_b",
+                  "name": "B 相故障电流",
+                  "address": 8126,
+                  "data_type": "uint16",
+                  "unit": "A"
+                },
+                {
+                  "id": "fault_current_c",
+                  "name": "C 相故障电流",
+                  "address": 8127,
+                  "data_type": "uint16",
+                  "unit": "A"
+                },
+                {
+                  "id": "fault_resistance",
+                  "name": "故障漏电电阻",
+                  "address": 8128,
+                  "data_type": "uint16",
+                  "scale": 0.1,
+                  "unit": "kΩ"
+                },
+                {
+                  "id": "fault_year",
+                  "name": "故障时间（年）",
+                  "address": 8131,
+                  "data_type": "uint16"
+                },
+                {
+                  "id": "fault_month",
+                  "name": "故障时间（月）",
+                  "address": 8132,
+                  "data_type": "uint16"
+                },
+                {
+                  "id": "fault_day",
+                  "name": "故障时间（日）",
+                  "address": 8133,
+                  "data_type": "uint16"
+                },
+                {
+                  "id": "fault_hour",
+                  "name": "故障时间（时）",
+                  "address": 8134,
+                  "data_type": "uint16"
+                },
+                {
+                  "id": "fault_minute",
+                  "name": "故障时间（分）",
+                  "address": 8135,
+                  "data_type": "uint16"
+                },
+                {
+                  "id": "fault_second",
+                  "name": "故障时间（秒）",
+                  "address": 8136,
+                  "data_type": "uint16"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "rules": [],
+      "scripts": []
+    }
+  ],
+  "devices": [
+    {
+      "id": "dev_feeder_iiia",
+      "name": "馈电保护器 IIIA",
+      "enabled": true,
+      "channel_id": "ch_feeder_rtu",
+      "slave_id": 10,
+      "template_id": "tpl_feeder_iiia",
+      "template_version": "1.0.0"
+    }
+  ],
+  "rules": [],
+  "scripts": [],
+  "forward_targets": [],
+  "modbus_slave": {
+    "enabled": false,
+    "listen_addr": "0.0.0.0:5020",
+    "unit_id": 1,
+    "mappings": []
+  }
+}

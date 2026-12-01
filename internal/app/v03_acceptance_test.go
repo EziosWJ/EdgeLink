@@ -48,17 +48,23 @@ func v03Slave(t *testing.T, respond func([]byte) []byte) (int, <-chan v03Exchang
 				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 				defer stop()
 				for {
-					var request [12]byte
-					if _, err := io.ReadFull(conn, request[:]); err != nil {
+					var header [7]byte
+					if _, err := io.ReadFull(conn, header[:]); err != nil {
 						return
 					}
-					if binary.BigEndian.Uint16(request[2:4]) != 0 || binary.BigEndian.Uint16(request[4:6]) != 6 || request[6] != 1 {
-						t.Errorf("invalid simulated Modbus request: %x", request)
+					length := int(binary.BigEndian.Uint16(header[4:6]))
+					if binary.BigEndian.Uint16(header[2:4]) != 0 || length < 6 || length > 254 || header[6] != 1 {
+						t.Errorf("invalid simulated Modbus header: %x", header)
 						return
 					}
-					reply := respond(request[:])
+					request := make([]byte, 6+length)
+					copy(request, header[:])
+					if _, err := io.ReadFull(conn, request[len(header):]); err != nil {
+						return
+					}
+					reply := respond(request)
 					select {
-					case wire <- v03Exchange{hex.EncodeToString(request[:]), hex.EncodeToString(reply)}:
+					case wire <- v03Exchange{hex.EncodeToString(request), hex.EncodeToString(reply)}:
 					case <-ctx.Done():
 						return
 					default:
@@ -492,4 +498,84 @@ func callV03API(t *testing.T, client *http.Client, base, method, path, body stri
 		t.Fatalf("%s %s returned invalid JSON: %v: %s", method, path, err, data)
 	}
 	return res.Header
+}
+
+func TestRESTFeederQueryAgainstModbusTCPSlave(t *testing.T) {
+	var selected uint16
+	port, wire := v03Slave(t, func(request []byte) []byte {
+		address := binary.BigEndian.Uint16(request[8:])
+		switch {
+		case request[7] == 3 && address == 0:
+			return v03ReadReply(request, 1)
+		case request[7] == 16 && address == 8120:
+			if len(request) != 15 || request[12] != 2 || binary.BigEndian.Uint16(request[10:]) != 1 {
+				t.Errorf("invalid fault selection: %x", request)
+				return nil
+			}
+			selected = binary.BigEndian.Uint16(request[13:])
+			reply := slices.Clone(request[:12])
+			binary.BigEndian.PutUint16(reply[4:], 6)
+			return reply
+		case request[7] == 3 && address == 8121:
+			if binary.BigEndian.Uint16(request[10:]) != 16 {
+				t.Errorf("incorrect fault detail quantity: %x", request)
+			}
+			var values [16]uint16
+			values[0] = 2 + selected
+			values[7] = 123
+			return v03ReadReply(request, values[:]...)
+		default:
+			t.Errorf("unexpected Modbus exchange: %x", request)
+			return nil
+		}
+	})
+	feeder, err := config.Load("../../examples/feeder-iiia-config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := runtimeBundle(port)
+	query := feeder.Templates[0].ControlTemplates[0]
+	query.Params[0].Max = json.RawMessage("1") // Exercise a second index only on the simulator.
+	bundle.Templates[0].ControlTemplates = []config.ControlTemplate{query}
+	rt := launchRuntime(t, t.Context(), bundle)
+	updates := rt.Bus.SubscribeRules(t.Context())
+	if err := rt.Scheduler.TriggerTask(t.Context(), "dev_meter", "task_low"); err != nil {
+		t.Fatal(err)
+	}
+	runtimeBatch(t, updates)
+	takeV03Exchange(t, wire)
+	server := httptest.NewServer(api.NewHandlerWithControls(bundle, rt.Store, rt.Scheduler, rt.Diagnostics, rt.Bus, "test", rt.Controls))
+	defer server.Close()
+
+	for _, index := range []string{"0", "1"} {
+		var accepted, result control.Execution
+		body := `{"device_id":"dev_meter","control_template_id":"query_fault","params":{"index":` + index + `}}`
+		callV03API(t, server.Client(), server.URL, http.MethodPost, "/api/v1/controls/execute", body, 202, &accepted)
+		want := expectV03QueryResult(t, server, accepted.ExecID, &result)
+		wantCode := map[string]string{"0": "2", "1": "3"}[index]
+		data, err := json.Marshal(want[0].Value)
+		if err != nil || string(data) != wantCode || want[7].Unit != "kΩ" {
+			t.Fatalf("result for index %s: %+v (%v)", index, want, err)
+		}
+	}
+}
+
+func expectV03QueryResult(t *testing.T, server *httptest.Server, id string, result *control.Execution) []control.ReadFieldResult {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		callV03API(t, server.Client(), server.URL, http.MethodGet, "/api/v1/controls/"+id, "", 200, result)
+		if result.FinishedAt != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("query execution did not finish: %+v", result)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if result.Status != control.StatusSucceeded || result.Result != "read_completed" || len(result.Steps) != 2 ||
+		len(result.Steps[1].ReadFields) != 14 {
+		t.Fatalf("query result: %+v", result)
+	}
+	return result.Steps[1].ReadFields
 }

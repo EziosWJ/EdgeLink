@@ -59,16 +59,28 @@ type Execution struct {
 // StepResult describes one attempt. A retried read-back has one entry per
 // attempt so that each raw exchange is available to the audit consumer.
 type StepResult struct {
-	StepID     string    `json:"step_id"`
-	Type       string    `json:"type"`
-	Status     Status    `json:"status"`
-	Cleanup    bool      `json:"cleanup,omitempty"`
-	Attempt    int       `json:"attempt,omitempty"`
-	StartedAt  time.Time `json:"started_at"`
-	FinishedAt time.Time `json:"finished_at"`
-	RawTXHex   string    `json:"raw_tx_hex,omitempty"`
-	RawRXHex   string    `json:"raw_rx_hex,omitempty"`
-	Error      string    `json:"error,omitempty"`
+	StepID     string            `json:"step_id"`
+	Type       string            `json:"type"`
+	Status     Status            `json:"status"`
+	Cleanup    bool              `json:"cleanup,omitempty"`
+	Attempt    int               `json:"attempt,omitempty"`
+	StartedAt  time.Time         `json:"started_at"`
+	FinishedAt time.Time         `json:"finished_at"`
+	RawTXHex   string            `json:"raw_tx_hex,omitempty"`
+	RawRXHex   string            `json:"raw_rx_hex,omitempty"`
+	Error      string            `json:"error,omitempty"`
+	ReadFields []ReadFieldResult `json:"read_fields,omitempty"`
+}
+
+// ReadFieldResult contains scalar values decoded from this attempt's response.
+type ReadFieldResult struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Raw   any    `json:"raw,omitempty"`
+	Value any    `json:"value,omitempty"`
+	Label string `json:"label,omitempty"`
+	Unit  string `json:"unit,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 // Scheduler is implemented by scheduler.ChannelManager. After successful

@@ -78,6 +78,7 @@ func (h controlHandlers) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deviceID, status := query.Get("device_id"), control.Status(query.Get("status"))
+	templateID := query.Get("control_template_id")
 	switch status {
 	case "", control.StatusRejected, control.StatusAccepted, control.StatusRunning,
 		control.StatusSucceeded, control.StatusFailed, control.StatusUnknownTimeout:
@@ -95,7 +96,7 @@ func (h controlHandlers) list(w http.ResponseWriter, r *http.Request) {
 		// Count from the oldest record so new submissions don't shift a cursor.
 		position := uint64(len(records) - i)
 		if (cursor != 0 && position > cursor) || (deviceID != "" && record.DeviceID != deviceID) ||
-			(status != "" && record.Status != status) {
+			(templateID != "" && record.ControlTemplateID != templateID) || (status != "" && record.Status != status) {
 			continue
 		}
 		if len(result.Items) == limit {

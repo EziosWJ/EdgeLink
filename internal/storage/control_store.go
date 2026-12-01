@@ -199,7 +199,9 @@ func decodeSteps(raw string, steps *[]control.StepResult) error {
 	if raw == "" {
 		raw = "[]"
 	}
-	if err := json.Unmarshal([]byte(raw), steps); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(steps); err != nil {
 		return fmt.Errorf("storage: decode control steps: %w", err)
 	}
 	if *steps == nil {
@@ -222,6 +224,9 @@ func isUniqueError(err error) bool {
 func cloneExecution(record control.Execution) control.Execution {
 	record.ParamsJSON = bytes.Clone(record.ParamsJSON)
 	record.Steps = slices.Clone(record.Steps)
+	for i := range record.Steps {
+		record.Steps[i].ReadFields = slices.Clone(record.Steps[i].ReadFields)
+	}
 	if record.FinishedAt != nil {
 		finished := *record.FinishedAt
 		record.FinishedAt = &finished

@@ -147,6 +147,7 @@ type ControlTemplate struct {
 	Name          string         `json:"name"`
 	Params        []ControlParam `json:"params"`
 	Preconditions []Condition    `json:"preconditions"`
+	ShowAsQuery   bool           `json:"show_as_query,omitempty"`
 	// ScriptID delegates orchestration to an on_control script in the same
 	// template. It excludes Steps and CleanupSteps.
 	ScriptID     string        `json:"script_id,omitempty"`
@@ -158,6 +159,8 @@ type ControlParam struct {
 	Name     string          `json:"name"`
 	Type     string          `json:"type"`
 	Required bool            `json:"required"`
+	Label    string          `json:"label,omitempty"`
+	Default  json.RawMessage `json:"default,omitempty"`
 	Min      json.RawMessage `json:"min,omitempty"`
 	Max      json.RawMessage `json:"max,omitempty"`
 }
@@ -170,6 +173,10 @@ type ControlStep struct {
 	DataType        string     `json:"data_type,omitempty"`
 	ValueExpr       string     `json:"value_expr,omitempty"`
 	ExpectedExpr    string     `json:"expected_expr,omitempty"`
+	Quantity        int        `json:"quantity,omitempty"`
+	ReadFields      []Point    `json:"read_fields,omitempty"`
+	ReadRetries     int        `json:"read_retries,omitempty"`
+	ReadWindowMS    int        `json:"read_window_ms,omitempty"`
 	TimeoutMS       int        `json:"timeout_ms,omitempty"`
 	DelayMS         int        `json:"delay_ms,omitempty"`
 	ConfirmRetries  int        `json:"confirm_retries,omitempty"`

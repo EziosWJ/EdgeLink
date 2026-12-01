@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/EziosWJ/EdgeLink/internal/config"
@@ -23,7 +24,7 @@ func (e *Engine) run(record Execution, channel string, main, cleanup []step) {
 		e.finish(record, err)
 		return
 	}
-	var hasReadBack, hasWrite bool
+	var hasRead, hasReadBack, hasWrite bool
 	for _, s := range main {
 		err := e.runStep(&record, channel, s, false)
 		if err != nil {
@@ -33,10 +34,13 @@ func (e *Engine) run(record Execution, channel string, main, cleanup []step) {
 			e.finish(record, err)
 			return
 		}
+		hasRead = hasRead || s.kind == "modbus_read"
 		hasReadBack = hasReadBack || s.kind == "read_back"
 		hasWrite = hasWrite || s.kind == "modbus_write"
 	}
 	switch {
+	case hasRead:
+		record.Result = "read_completed"
 	case hasReadBack:
 		record.Result = "read_back_confirmed"
 	case hasWrite:
@@ -129,9 +133,13 @@ func (e *Engine) update(record Execution) error {
 
 func (e *Engine) runStep(record *Execution, channel string, s step, cleanup bool) error {
 	ctx := e.ctx
-	if s.confirmWindow > 0 && s.kind == "read_back" {
+	window := s.confirmWindow
+	if s.kind == "modbus_read" {
+		window = s.readWindow
+	}
+	if window > 0 && (s.kind == "read_back" || s.kind == "modbus_read") {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, s.confirmWindow)
+		ctx, cancel = context.WithTimeout(ctx, window)
 		defer cancel()
 	}
 	for attempt := 1; ; attempt++ {
@@ -142,9 +150,13 @@ func (e *Engine) runStep(record *Execution, channel string, s step, cleanup bool
 			FinishedAt: time.Now(), Status: StatusSucceeded,
 			RawTXHex: hex.EncodeToString(result.RawTX), RawRXHex: hex.EncodeToString(result.RawRX),
 		}
-		if s.kind == "read_back" {
+		if s.kind == "read_back" || s.kind == "modbus_read" {
 			audit.Attempt = attempt
 		}
+		if s.kind == "modbus_read" && err == nil {
+			audit.ReadFields, err = s.decodeRead(result.Response)
+		}
+		retryRead := s.kind == "modbus_read" && attempt <= s.readRetries && isReadTimeout(err)
 		if err != nil {
 			err = fmt.Errorf("step %q: %w", s.id, err)
 			audit.Status = StatusFailed
@@ -160,16 +172,49 @@ func (e *Engine) runStep(record *Execution, channel string, s step, cleanup bool
 		if auditErr := e.update(*record); auditErr != nil {
 			return errors.Join(err, auditErr)
 		}
-		if err == nil || s.kind != "read_back" || !s.retryConfirmation(attempt) || ctx.Err() != nil {
+		retryConfirmation := s.kind == "read_back" && s.retryConfirmation(attempt)
+		if err == nil || ctx.Err() != nil || (!retryRead && !retryConfirmation) {
 			return err
 		}
-		if s.confirmWindow > 0 {
+		if retryConfirmation && s.confirmWindow > 0 {
 			interval := min(100*time.Millisecond, max(time.Millisecond, s.confirmWindow/4))
 			if waitErr := wait(ctx, interval); waitErr != nil {
 				return errors.Join(err, waitErr)
 			}
 		}
 	}
+}
+
+func isReadTimeout(err error) bool {
+	var timeout interface{ Timeout() bool }
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) ||
+		(errors.As(err, &timeout) && timeout.Timeout())
+}
+
+func (s step) decodeRead(response modbus.Response) ([]ReadFieldResult, error) {
+	if response.Function != s.request.Function || len(response.Data) != int(s.request.Quantity)*2 {
+		return nil, fmt.Errorf("invalid register read response")
+	}
+	task := config.Task{
+		ID: s.id, FunctionCode: int(s.request.Function),
+		StartAddress: int(s.request.Address), Quantity: int(s.request.Quantity),
+	}
+	fields := make([]ReadFieldResult, 0, len(s.readFields))
+	var decodeErr error
+	for _, field := range s.readFields {
+		raw, value, err := point.Decode(field, task, response.Data)
+		decoded := ReadFieldResult{ID: field.ID, Name: field.Name, Unit: field.Unit, Raw: raw, Value: value}
+		if err != nil {
+			decoded.Error = err.Error()
+			if decodeErr == nil {
+				decodeErr = fmt.Errorf("decode field %q: %w", field.ID, err)
+			}
+		} else if len(field.EnumMap) > 0 {
+			decoded.Label = field.EnumMap[fmt.Sprint(raw)]
+		}
+		fields = append(fields, decoded)
+	}
+	return fields, decodeErr
 }
 
 func (s step) retryConfirmation(attempt int) bool {

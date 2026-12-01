@@ -23,6 +23,9 @@ type step struct {
 	delay          time.Duration
 	confirmWindow  time.Duration
 	confirmRetries int
+	readWindow     time.Duration
+	readRetries    int
+	readFields     []config.Point
 	dataType       string
 	expected       any
 	condition      []rule.SnapshotCondition
@@ -168,7 +171,7 @@ func compileSteps(device string, slaveID uint8, source []config.ControlStep, par
 
 func compileStep(device string, slaveID uint8, input config.ControlStep, params map[string]any) (step, error) {
 	s := step{id: input.ID, kind: input.Type}
-	for _, value := range []int{input.TimeoutMS, input.DelayMS, input.ConfirmWindowMS} {
+	for _, value := range []int{input.TimeoutMS, input.DelayMS, input.ConfirmWindowMS, input.ReadWindowMS} {
 		if value < 0 || int64(value) > math.MaxInt64/int64(time.Millisecond) {
 			return s, fmt.Errorf("duration in milliseconds is out of range")
 		}
@@ -194,7 +197,7 @@ func compileStep(device string, slaveID uint8, input config.ControlStep, params 
 		}
 		s.condition = []rule.SnapshotCondition{compiled}
 		return s, nil
-	case "modbus_write", "read_back":
+	case "modbus_write", "read_back", "modbus_read":
 	default:
 		return s, fmt.Errorf("unsupported step type %q", s.kind)
 	}
@@ -207,10 +210,24 @@ func compileStep(device string, slaveID uint8, input config.ControlStep, params 
 	s.request = modbus.Request{SlaveID: slaveID, Address: uint16(*input.Address), Function: modbus.FunctionCode(input.FunctionCode)}
 	s.dataType = input.DataType
 	var err error
-	if s.kind == "modbus_write" {
+	switch s.kind {
+	case "modbus_write":
 		err = s.compileWrite(input.ValueExpr, params)
-	} else {
+	case "read_back":
 		err = s.compileRead(input.ExpectedExpr, params)
+	case "modbus_read":
+		if (input.FunctionCode != 3 && input.FunctionCode != 4) ||
+			input.Quantity < 1 || input.Quantity > 125 || input.Quantity > 1<<16-*input.Address ||
+			len(input.ReadFields) == 0 {
+			return s, fmt.Errorf("modbus_read requires function 3 or 4, 1..125 registers in range and output fields")
+		}
+		if input.ReadRetries < 0 || (input.ReadRetries > 0 && input.ReadWindowMS == 0) {
+			return s, fmt.Errorf("read retries require a positive read window")
+		}
+		s.request.Quantity = uint16(input.Quantity)
+		s.readFields = input.ReadFields
+		s.readRetries = input.ReadRetries
+		s.readWindow = time.Duration(input.ReadWindowMS) * time.Millisecond
 	}
 	if err != nil {
 		return s, err

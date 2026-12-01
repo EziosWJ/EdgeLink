@@ -302,6 +302,9 @@ func (v *validator) template(t *DeviceTemplate, path string) {
 		v.controlSteps(c.Steps, local, p+".steps")
 		v.controlSteps(c.CleanupSteps, local, p+".cleanup_steps")
 		v.controlScript(t, c, p)
+		if c.ShowAsQuery && !slices.ContainsFunc(c.Steps, func(step ControlStep) bool { return step.Type == "modbus_read" }) {
+			v.fail("query_read", p+".show_as_query", "a query requires a modbus_read step in the main sequence")
+		}
 	}
 	v.rules(t.Rules, local, path+".rules")
 	v.scripts(t.Scripts, local, path+".scripts")
@@ -464,6 +467,38 @@ func (v *validator) controlSteps(steps []ControlStep, local *templateIndex, path
 		if step.Address != nil && (*step.Address < 0 || *step.Address >= addressSpace) {
 			v.fail("address_range", p+".address", "step address must be in 0..65535")
 		}
+		if step.Type == "modbus_read" {
+			v.controlRead(step, p)
+		}
+	}
+}
+
+func (v *validator) controlRead(step ControlStep, path string) {
+	if step.FunctionCode != 3 && step.FunctionCode != 4 {
+		v.fail("read_function", path+".function_code", "modbus_read requires function code 3 or 4")
+	}
+	if step.Address == nil {
+		v.fail("address_range", path+".address", "modbus_read requires an address")
+	}
+	address := 0
+	if step.Address != nil {
+		address = *step.Address
+	}
+	if step.Quantity < 1 || step.Quantity > 125 || (address >= 0 && address < addressSpace && step.Quantity > addressSpace-address) {
+		v.fail("read_quantity", path+".quantity", "register read must cover 1..125 registers within the address space")
+	}
+	if step.ReadRetries < 0 || step.ReadWindowMS < 0 || (step.ReadRetries > 0 && step.ReadWindowMS == 0) {
+		v.fail("read_retry", path+".read_retries", "read retries must be nonnegative and require a positive read_window_ms")
+	}
+	if len(step.ReadFields) == 0 {
+		v.fail("read_fields", path+".read_fields", "modbus_read requires at least one output field")
+	}
+	task := Task{ID: step.ID, StartAddress: address, Quantity: step.Quantity, FunctionCode: step.FunctionCode}
+	ids := make(map[string]bool)
+	for i, field := range step.ReadFields {
+		p := item(path+".read_fields", i)
+		v.id(field.ID, p+".id", ids)
+		v.point(field, &task, p)
 	}
 }
 

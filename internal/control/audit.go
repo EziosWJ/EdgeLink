@@ -97,6 +97,9 @@ func (s *MemoryAuditStore) List() ([]Execution, error) {
 func cloneExecution(record Execution) Execution {
 	record.ParamsJSON = bytes.Clone(record.ParamsJSON)
 	record.Steps = slices.Clone(record.Steps)
+	for i := range record.Steps {
+		record.Steps[i].ReadFields = slices.Clone(record.Steps[i].ReadFields)
+	}
 	if record.FinishedAt != nil {
 		finished := *record.FinishedAt
 		record.FinishedAt = &finished

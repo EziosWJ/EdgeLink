@@ -325,3 +325,126 @@ func TestControlTimeoutBeforeSendIsFailed(t *testing.T) {
 		t.Fatalf("write timeout without transport send evidence = %+v", record)
 	}
 }
+
+func TestModbusQueryKeepsResultsBoundToExecution(t *testing.T) {
+	sched := &controlScheduler{jobs: make(chan scheduler.SubmitRequest)}
+	engine := testQueryEngine(t, sched)
+	for _, index := range []int{0, 1} {
+		execution := submitTestQuery(t, engine, index)
+		write := receiveControlJob(t, sched.jobs, 1, 16)
+		if write.Request.Address != 8120 || write.Request.Quantity != 1 ||
+			!slices.Equal(write.Request.Data, []byte{0, byte(index)}) {
+			t.Fatalf("select index %d: %+v", index, write.Request)
+		}
+		write.ResultCh <- modbus.TransactionResult{}
+		read := receiveControlJob(t, sched.jobs, 1, 3)
+		if read.Request.Address != 8121 || read.Request.Quantity != 2 {
+			t.Fatalf("read detail: %+v", read.Request)
+		}
+		_, err := engine.Execute(t.Context(), ExecuteRequest{
+			DeviceID: "meter", ControlTemplateID: "query", Params: map[string]any{"index": 0},
+		})
+		if !errors.Is(err, ErrControlBusy) {
+			t.Fatalf("second query during read: %v", err)
+		}
+		if index == 0 {
+			read.ResultCh <- modbus.TransactionResult{Err: context.DeadlineExceeded}
+			read = receiveControlJob(t, sched.jobs, 1, 3)
+		}
+		read.ResultCh <- modbus.TransactionResult{Response: modbus.Response{
+			Function: 3, Data: []byte{0, byte(index + 2), 0, 30},
+		}}
+		result := expectControlFinished(t, engine, execution.ExecID)
+		last := result.Steps[len(result.Steps)-1]
+		if result.Status != StatusSucceeded || result.Result != "read_completed" ||
+			last.Attempt != 2-index || len(last.ReadFields) != 2 ||
+			last.ReadFields[0].Value != uint16(index+2) || last.ReadFields[1].Value != float64(3) {
+			t.Fatalf("query result for index %d: %+v", index, result)
+		}
+		if index == 0 && last.ReadFields[0].Label != "Undervoltage" {
+			t.Fatalf("decoded enum: %+v", last.ReadFields[0])
+		}
+	}
+	results, err := engine.List()
+	if err != nil || len(results) != 2 || results[0].ExecID == results[1].ExecID ||
+		results[1].Steps[2].ReadFields[0].Value != uint16(2) ||
+		string(results[1].ParamsJSON) != "{\"index\":0}" {
+		t.Fatalf("per-execution history: %+v, %v", results, err)
+	}
+}
+
+func TestModbusQueryStopsAtFailedWriteOrInvalidRead(t *testing.T) {
+	sched := &controlScheduler{jobs: make(chan scheduler.SubmitRequest)}
+	engine := testQueryEngine(t, sched)
+
+	execution := submitTestQuery(t, engine, 0)
+	write := receiveControlJob(t, sched.jobs, 1, 16)
+	write.ResultCh <- modbus.TransactionResult{MayHaveSent: true, Err: context.DeadlineExceeded}
+	if result := expectControlFinished(t, engine, execution.ExecID); result.Status != StatusUnknownTimeout || len(result.Steps) != 1 {
+		t.Fatalf("unconfirmed write must stop the query: %+v", result)
+	}
+
+	execution = submitTestQuery(t, engine, 0)
+	write = receiveControlJob(t, sched.jobs, 1, 16)
+	write.ResultCh <- modbus.TransactionResult{}
+	read := receiveControlJob(t, sched.jobs, 1, 3)
+	read.ResultCh <- modbus.TransactionResult{Response: modbus.Response{Function: 3, ExceptionCode: 2}}
+	if result := expectControlFinished(t, engine, execution.ExecID); result.Status != StatusFailed || len(result.Steps) != 2 {
+		t.Fatalf("Modbus exceptions must fail without retries: %+v", result)
+	}
+
+	execution = submitTestQuery(t, engine, 0)
+	write = receiveControlJob(t, sched.jobs, 1, 16)
+	write.ResultCh <- modbus.TransactionResult{}
+	read = receiveControlJob(t, sched.jobs, 1, 3)
+	read.ResultCh <- modbus.TransactionResult{Response: modbus.Response{Function: 3, Data: []byte{0, 1, 0xff, 0xff}}}
+	result := expectControlFinished(t, engine, execution.ExecID)
+	if result.Status != StatusFailed || len(result.Steps) != 2 {
+		t.Fatalf("failed field must fail query: %+v", result)
+	}
+	fields := result.Steps[1].ReadFields
+	if len(fields) != 2 || fields[0].Value != uint16(1) || fields[1].Error == "" {
+		t.Fatalf("partial data must remain in the audit: %+v", fields)
+	}
+}
+
+func testQueryEngine(t *testing.T, sched *controlScheduler) *Engine {
+	t.Helper()
+	selectAddress, readAddress, scale := 8120, 8121, 0.1
+	template := config.DeviceTemplate{ID: "fixture", Version: "1", ControlTemplates: []config.ControlTemplate{{
+		ID: "query", ShowAsQuery: true,
+		Params: []config.ControlParam{{Name: "index", Type: "uint16", Required: true}},
+		Steps: []config.ControlStep{
+			{ID: "index", Type: "modbus_write", FunctionCode: 16, Address: &selectAddress, ValueExpr: "params.index"},
+			{ID: "detail", Type: "modbus_read", FunctionCode: 3, Address: &readAddress, Quantity: 2, ReadRetries: 1, ReadWindowMS: 1000,
+				ReadFields: []config.Point{
+					{ID: "code", Address: 8121, DataType: "uint16", EnumMap: map[string]string{"2": "Undervoltage"}},
+					{ID: "voltage", Address: 8122, DataType: "uint16", Scale: &scale, MaxValid: json.RawMessage("500")},
+				}},
+		},
+	}}}
+	bundle := &config.Bundle{
+		Channels: []config.Channel{{ID: "tcp", Enabled: true}},
+		Devices: []config.DeviceInstance{
+			{ID: "meter", Enabled: true, ChannelID: "tcp", SlaveID: 1, TemplateID: "fixture", TemplateVersion: "1"},
+		},
+		Templates: []config.DeviceTemplate{template},
+	}
+	engine, err := NewEngine(t.Context(), bundle, sched, testPointReader{}, NewMemoryAuditStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(engine.Close)
+	return engine
+}
+
+func submitTestQuery(t *testing.T, engine *Engine, index int) Execution {
+	t.Helper()
+	execution, err := engine.Execute(t.Context(), ExecuteRequest{
+		DeviceID: "meter", ControlTemplateID: "query", Params: map[string]any{"index": index},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return execution
+}

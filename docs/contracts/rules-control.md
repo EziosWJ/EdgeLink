@@ -147,3 +147,13 @@ stateDiagram-v2
 - `params_json`、`status`、`error_code`、`error_message`
 - `steps_json`（数组：每步 `step_id`, `type`, `status`, `started_at`, `finished_at`, `raw_tx_hex`, `raw_rx_hex`, `error`）
 - `cleanup_error`、`created_at`、`finished_at`
+
+### 3.6 寄存器查询
+
+控制模板可按顺序执行 `modbus_write`、`delay` 和 `modbus_read`，设备互斥覆盖整个执行。用 `show_as_query: true` 声明工作台入口。可用参数的 `label`、`default`、`min` 和 `max` 配置表单。调用者随执行请求提交实际参数值。
+
+`modbus_read` 使用功能码 3 或 4。`address` 是起始寄存器，`quantity` 是寄存器数，`read_fields` 使用测点的地址、数据类型和解码属性。`read_fields` 中的字段必须全部解码成功，才将本次查询标记为成功。执行详情的 `steps[].read_fields` 保存字段 ID、名称、原始值、工程值、单位、枚举标签及字段错误。每次读尝试独立记录，成功尝试的 `finished_at` 可作为采样时间。
+
+默认读取一次。`timeout_ms` 配置单次报文超时，`read_retries` 配置额外的超时重试次数，启用时需配置正数 `read_window_ms` 作为读取总预算。Modbus 异常响应及解码错误直接结束读取。写操作结果不确定时，以 `unknown_timeout` 结束整个执行。
+
+[馈电保护器 IIIA 示例](../../examples/feeder-iiia-config.json) 是可导入的独立配置包。接线前先核对串口设备路径和从站地址。若要部署到现有配置，先合并模板、通道和设备实例，再导入合并后的配置包。示例只开放索引 `0`。投用前在实机测定写入应答后的刷新等待，确认历史索引范围和无记录响应后再扩展模板。
