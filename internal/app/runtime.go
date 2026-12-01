@@ -22,6 +22,7 @@ import (
 	"github.com/EziosWJ/EdgeLink/internal/rule"
 	"github.com/EziosWJ/EdgeLink/internal/scheduler"
 	"github.com/EziosWJ/EdgeLink/internal/script"
+	"github.com/EziosWJ/EdgeLink/internal/slave"
 	"github.com/EziosWJ/EdgeLink/internal/storage"
 	"github.com/EziosWJ/EdgeLink/internal/transport"
 	"go.bug.st/serial"
@@ -51,11 +52,13 @@ type Runtime struct {
 	Controls    *control.Engine
 	Scripts     *script.Runner
 	Forward     *forward.Manager
+	Slave       *slave.Server
 
 	Storage   *storage.Storage
 	History   *storage.HistoryWriter
 	Retention *storage.Retention
 	DiskGuard *storage.DiskGuard
+	Capture   *diagnostics.CaptureManager
 
 	// Serialize commits with publication, including scans and virtual values
 	// computed from points collected on different channels.
@@ -150,6 +153,9 @@ func NewRuntime(ctx context.Context, bundle *config.Bundle, logger *slog.Logger,
 	if err := r.startForward(bundle); err != nil {
 		return nil, fmt.Errorf("initialize forwarding: %w", err)
 	}
+	if err := r.startSlave(bundle); err != nil {
+		return nil, fmt.Errorf("initialize modbus slave: %w", err)
+	}
 	if settings.storage != nil {
 		// History uses the uncanceled lifetime so shutdown can stop acquisition
 		// before draining the final batches.
@@ -159,6 +165,7 @@ func NewRuntime(ctx context.Context, bundle *config.Bundle, logger *slog.Logger,
 		}
 		r.Retention = storage.NewRetention(settings.storage, bundle, logger)
 		r.DiskGuard = storage.NewDiskGuard(settings.storage, settings.storage.Dir(), nil, r.Retention, logger)
+		r.Capture = diagnostics.NewCaptureManager(settings.storage.Dir(), r.Diagnostics)
 		r.bg.Add(2)
 		go func() {
 			defer r.bg.Done()
@@ -369,6 +376,33 @@ func (r *Runtime) stopForward() {
 	r.Forward = nil
 }
 
+func (r *Runtime) startSlave(bundle *config.Bundle) error {
+	if !bundle.ModbusSlave.Enabled {
+		return nil
+	}
+	server, err := slave.NewServer(slave.Options{
+		Bundle: bundle, Store: r.Store, Controls: r.Controls, Logger: r.logger,
+	})
+	if err != nil {
+		return err
+	}
+	if err := server.Start(r.lifetime); err != nil {
+		return err
+	}
+	r.Slave = server
+	return nil
+}
+
+func (r *Runtime) stopSlave() {
+	if r.Slave == nil {
+		return
+	}
+	if err := r.Slave.Close(); err != nil {
+		r.logger.Warn("close modbus slave", "error", err)
+	}
+	r.Slave = nil
+}
+
 // Backlog reports the current forwarding queue depth for metrics.
 func (r *Runtime) Backlog() int64 {
 	if r.Forward == nil {
@@ -386,6 +420,7 @@ func (r *Runtime) Evicted() uint64 {
 }
 
 func (r *Runtime) shutdown() {
+	r.stopSlave()
 	r.stopForward()
 	r.stopRulesEngine()
 	r.stopScripts()
@@ -397,6 +432,9 @@ func (r *Runtime) shutdown() {
 	}
 	if r.History != nil {
 		r.History.Close()
+	}
+	if r.Capture != nil {
+		_ = r.Capture.Close()
 	}
 	r.bg.Wait()
 	r.Bus.Close()

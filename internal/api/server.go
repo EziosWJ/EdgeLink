@@ -5,6 +5,8 @@ import (
 	"context"
 	"net/http"
 	"path"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/EziosWJ/EdgeLink/internal/config"
@@ -121,8 +123,10 @@ func NewHandlerWithOptions(services Services) http.Handler {
 	if services.Config != nil {
 		c := configHandlers{service: services.Config}
 		mux.HandleFunc("/api/v1/config/active", requireMethod(http.MethodGet, c.active))
-		mux.HandleFunc("/api/v1/config/draft", requireMethod(http.MethodGet, c.getDraft))
-		mux.HandleFunc("/api/v1/config/draft", requireMethod(http.MethodPut, c.putDraft))
+		mux.HandleFunc("/api/v1/config/draft", methodSwitch(map[string]http.HandlerFunc{
+			http.MethodGet: c.getDraft,
+			http.MethodPut: c.putDraft,
+		}))
 		mux.HandleFunc("/api/v1/config/draft/validate", requireMethod(http.MethodPost, c.validateDraft))
 		mux.HandleFunc("/api/v1/config/draft/diff", requireMethod(http.MethodPost, c.diffDraft))
 		mux.HandleFunc("/api/v1/config/publish", requireMethod(http.MethodPost, c.publish))
@@ -163,6 +167,25 @@ func requireMethod(method string, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != method && !(method == http.MethodGet && r.Method == http.MethodHead) {
 			w.Header().Set("Allow", allow)
+			writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
+			return
+		}
+		handler(w, r)
+	}
+}
+
+// methodSwitch serves multiple methods on one pattern, which http.ServeMux
+// requires to be a single registration.
+func methodSwitch(methods map[string]http.HandlerFunc) http.HandlerFunc {
+	allow := make([]string, 0, len(methods))
+	for method := range methods {
+		allow = append(allow, method)
+	}
+	slices.Sort(allow)
+	return func(w http.ResponseWriter, r *http.Request) {
+		handler := methods[r.Method]
+		if handler == nil {
+			w.Header().Set("Allow", strings.Join(allow, ", "))
 			writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
 			return
 		}

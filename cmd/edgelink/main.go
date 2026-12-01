@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -66,11 +67,56 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func serve(ctx context.Context, configPath, dataDir, address string, logger *slog.Logger) error {
-	bundle, err := config.Load(configPath)
+// loadActiveBundle prefers the persisted active revision. A fresh database
+// validates and imports the file bundle as revision 1.
+func loadActiveBundle(ctx context.Context, persistence *storage.Storage, configPath string, logger *slog.Logger) (*config.Bundle, error) {
+	fileBundle, err := config.Load(configPath)
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+		return nil, fmt.Errorf("load config: %w", err)
 	}
+	record, found, err := persistence.ActiveRevision(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load active configuration: %w", err)
+	}
+	if found {
+		var bundle config.Bundle
+		if err := json.Unmarshal(record.Payload, &bundle); err != nil {
+			return nil, fmt.Errorf("decode active revision %d: %w", record.Revision, err)
+		}
+		bundle.Revision = record.Revision
+		logger.Debug("using persisted active configuration", "revision", record.Revision)
+		return &bundle, nil
+	}
+	var invalid []error
+	for _, issue := range fileBundle.Validate() {
+		if issue.Severity == "error" {
+			invalid = append(invalid, fmt.Errorf("%s (%s): %s", issue.Path, issue.Code, issue.Message))
+		} else {
+			logger.Warn("configuration warning", "path", issue.Path, "code", issue.Code, "message", issue.Message)
+		}
+	}
+	if err := errors.Join(invalid...); err != nil {
+		return nil, fmt.Errorf("config validation failed: %w", err)
+	}
+	payload, err := json.Marshal(fileBundle)
+	if err != nil {
+		return nil, fmt.Errorf("encode config: %w", err)
+	}
+	revision, created, err := persistence.EnsureFirstRevision(ctx, fileBundle.SchemaVersion, payload,
+		"imported from "+configPath, time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("import configuration: %w", err)
+	}
+	fileBundle.Revision = revision
+	if created {
+		logger.Debug("imported configuration as revision 1", "config", configPath)
+	} else {
+		logger.Debug("using existing active configuration", "revision", revision)
+	}
+	return fileBundle, nil
+}
+
+func serve(ctx context.Context, configPath, dataDir, address string, logger *slog.Logger) error {
 	if dataDir == "" {
 		dataDir = filepath.Dir(configPath)
 	}
@@ -79,6 +125,10 @@ func serve(ctx context.Context, configPath, dataDir, address string, logger *slo
 		return fmt.Errorf("open storage: %w", err)
 	}
 	defer persistence.Close()
+	bundle, err := loadActiveBundle(ctx, persistence, configPath, logger)
+	if err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return fmt.Errorf("listen for API: %w", err)
@@ -96,11 +146,25 @@ func serve(ctx context.Context, configPath, dataDir, address string, logger *slo
 	if ctx.Err() != nil {
 		return nil
 	}
+	publisher := app.NewPublisher(runtime, persistence, logger)
+	configService := app.NewConfigService(runtime, persistence, publisher)
+	handler := api.NewHandlerWithOptions(api.Services{
+		BundleProvider: runtime.CurrentBundle,
+		Store:          runtime.Store,
+		Scheduler:      runtime.Scheduler,
+		Diagnostics:    runtime.Diagnostics,
+		Bus:            runtime.Bus,
+		Version:        version,
+		Controls:       runtime.Controls,
+		Storage:        persistence,
+		Config:         configService,
+		Diag:           api.NewDiagHandlers(runtime.Diagnostics, runtime.Capture, runtime),
+		Forward:        runtime,
+	})
 
 	server := &http.Server{
-		Handler:           api.NewHandlerWithServices(bundle, runtime.Store, runtime.Scheduler, runtime.Diagnostics, runtime.Bus, version, runtime.Controls, persistence),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
-		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 	served := make(chan error, 1)

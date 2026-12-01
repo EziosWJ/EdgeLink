@@ -166,15 +166,31 @@ func (r *Runtime) ApplyBundle(ctx context.Context, bundle *config.Bundle) (Apply
 // automation state have already been swapped when it runs, so a failure here
 // restores the previous auxiliary components itself.
 func (r *Runtime) applyAuxiliary(_ context.Context, old, next *config.Bundle, plan config.Plan) error {
-	if !forwardReconfigure(old, next, plan) {
-		return nil
-	}
-	r.stopForward()
-	if err := r.startForward(next); err != nil {
-		if restartErr := r.startForward(old); restartErr != nil {
-			r.logger.Error("compensation: restore forwarding failed", "error", restartErr)
+	forwardSwapped := false
+	if forwardReconfigure(old, next, plan) {
+		r.stopForward()
+		if err := r.startForward(next); err != nil {
+			if restartErr := r.startForward(old); restartErr != nil {
+				r.logger.Error("compensation: restore forwarding failed", "error", restartErr)
+			}
+			return err
 		}
-		return err
+		forwardSwapped = true
+	}
+	if plan.ModbusSlaveChanged {
+		r.stopSlave()
+		if err := r.startSlave(next); err != nil {
+			if restartErr := r.startSlave(old); restartErr != nil {
+				r.logger.Error("compensation: restore modbus slave failed", "error", restartErr)
+			}
+			if forwardSwapped {
+				r.stopForward()
+				if restartErr := r.startForward(old); restartErr != nil {
+					r.logger.Error("compensation: restore forwarding failed", "error", restartErr)
+				}
+			}
+			return err
+		}
 	}
 	return nil
 }
