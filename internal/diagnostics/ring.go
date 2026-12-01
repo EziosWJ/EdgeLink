@@ -3,6 +3,7 @@ package diagnostics
 
 import (
 	"encoding/hex"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -65,6 +66,10 @@ type Filter struct {
 // RingBuffer is safe for concurrent use. Construct it with NewRingBuffer.
 type RingBuffer struct {
 	state atomic.Pointer[ringSnapshot]
+	// subs is an immutable snapshot of live stream subscribers. Record loads
+	// it without locking; registration and removal serialize on subMu.
+	subs  atomic.Pointer[[]*StreamSubscription]
+	subMu sync.Mutex
 }
 
 type ringSnapshot struct {
@@ -104,17 +109,24 @@ func (r *RingBuffer) Record(attempt Attempt) {
 		previous := r.state.Load()
 		next := *previous
 		next.attempts.add(sample)
+		var published [2]Frame
+		count := 0
 		if tx != "" {
 			next.seq++
 			frame.Seq, frame.Direction, frame.Hex = next.seq, DirectionTX, tx
 			next.frames.add(frame)
+			published[count] = frame
+			count++
 		}
 		if rx != "" {
 			next.seq++
 			frame.Seq, frame.Direction, frame.Hex = next.seq, DirectionRX, rx
 			next.frames.add(frame)
+			published[count] = frame
+			count++
 		}
 		if r.state.CompareAndSwap(previous, &next) {
+			r.publish(published[:count])
 			return
 		}
 	}
