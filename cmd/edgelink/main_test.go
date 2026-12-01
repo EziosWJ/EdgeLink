@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,6 +61,10 @@ func TestShutdownSignals(t *testing.T) {
 		t.Fatalf("build CLI: %v\n%s", err, output)
 	}
 
+	configPath := filepath.Join(t.TempDir(), "edge.json")
+	if err := os.WriteFile(configPath, []byte(`{"schema_version":1,"system":{"history_max_mb":16,"forward_queue_max_mb":8}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name   string
 		signal os.Signal
@@ -71,9 +76,9 @@ func TestShutdownSignals(t *testing.T) {
 		{
 			name:   "SIGINT",
 			signal: os.Interrupt,
-			args:   []string{"-config", "edge.json", "-listen", "127.0.0.1:9090"},
-			config: "edge.json",
-			listen: "127.0.0.1:9090",
+			args:   []string{"-config", configPath, "-listen", "127.0.0.1:0"},
+			config: configPath,
+			listen: "127.0.0.1:0",
 		},
 	}
 	for _, tt := range tests {
@@ -109,10 +114,22 @@ func TestShutdownSignals(t *testing.T) {
 
 			select {
 			case line := <-started:
-				var logEntry map[string]any
+				var logEntry struct {
+					Message string `json:"msg"`
+					Config  string `json:"config"`
+					Listen  string `json:"listen"`
+				}
 				if err := json.Unmarshal([]byte(line), &logEntry); err != nil ||
-					logEntry["msg"] != "edgelink started" || logEntry["config"] != tt.config || logEntry["listen"] != tt.listen {
+					logEntry.Message != "edgelink started" || logEntry.Config != tt.config {
 					t.Fatalf("unexpected startup log %q (decode error: %v)", line, err)
+				}
+				if tt.listen == "127.0.0.1:0" {
+					got, err := netip.ParseAddrPort(logEntry.Listen)
+					if err != nil || got.Addr().String() != "127.0.0.1" || got.Port() == 0 {
+						t.Fatalf("listen address = %q, want an assigned loopback port", logEntry.Listen)
+					}
+				} else if logEntry.Listen != tt.listen {
+					t.Fatalf("listen address = %q, want %q", logEntry.Listen, tt.listen)
 				}
 			case <-ctx.Done():
 				t.Fatalf("CLI did not start: %v", ctx.Err())
