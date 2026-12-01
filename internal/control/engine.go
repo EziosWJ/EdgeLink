@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -28,7 +29,11 @@ type Engine struct {
 	audit     AuditStore
 	devices   map[string]deviceTarget
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// pause serializes admission with configuration publication. Execute
+	// acquires it for its admission phase; BeginPublish holds it while the
+	// publisher waits for in-flight sequences and applies a new bundle.
+	pause   chan struct{}
 	active  map[string]struct{}
 	runs    sync.WaitGroup
 	scripts ScriptInvoker
@@ -48,10 +53,16 @@ func NewEngine(ctx context.Context, bundle *config.Bundle, sched Scheduler, poin
 	e := &Engine{
 		ctx: ctx, cancel: cancel, scheduler: sched, points: points, audit: audit,
 		devices: make(map[string]deviceTarget), active: make(map[string]struct{}),
+		pause: make(chan struct{}, 1),
 	}
 	if len(scripts) == 1 {
 		e.scripts = scripts[0]
 	}
+	e.devices = buildDeviceTargets(bundle)
+	return e, nil
+}
+
+func buildDeviceTargets(bundle *config.Bundle) map[string]deviceTarget {
 	enabledChannels := make(map[string]bool, len(bundle.Channels))
 	for _, channel := range bundle.Channels {
 		enabledChannels[channel.ID] = channel.Enabled
@@ -65,14 +76,56 @@ func NewEngine(ctx context.Context, bundle *config.Bundle, sched Scheduler, poin
 		}
 		templates[templateKey{template.ID, template.Version}] = controls
 	}
+	devices := make(map[string]deviceTarget, len(bundle.Devices))
 	for _, device := range bundle.Devices {
-		e.devices[device.ID] = deviceTarget{
+		devices[device.ID] = deviceTarget{
 			channel: device.ChannelID, slaveID: uint8(device.SlaveID),
 			enabled:   device.Enabled && enabledChannels[device.ChannelID],
 			templates: templates[templateKey{device.TemplateID, device.TemplateVersion}],
 		}
 	}
-	return e, nil
+	return devices
+}
+
+// Rebind replaces the device and control-template configuration. In-flight
+// executions keep their compiled steps. Execute and Rebind serialize on the
+// engine lock.
+func (e *Engine) Rebind(bundle *config.Bundle) error {
+	if bundle == nil {
+		return errors.New("control: bundle is required")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.devices = buildDeviceTargets(bundle)
+	return nil
+}
+
+// BusyDevices lists devices with an accepted or running execution.
+func (e *Engine) BusyDevices() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	devices := make([]string, 0, len(e.active))
+	for device := range e.active {
+		devices = append(devices, device)
+	}
+	slices.Sort(devices)
+	return devices
+}
+
+// IsBusy reports whether a device already has an in-flight execution.
+func (e *Engine) IsBusy(deviceID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, busy := e.active[deviceID]
+	return busy
+}
+
+// BeginPublish blocks new control admissions until the returned release
+// function is called. Accepted sequences keep running. The publisher uses it
+// so that no new control can start during a configuration swap.
+func (e *Engine) BeginPublish() (release func()) {
+	e.pause <- struct{}{}
+	return func() { <-e.pause }
 }
 
 // SetScriptInvoker attaches the script runtime after construction. It must
@@ -104,6 +157,15 @@ func (e *Engine) List() ([]Execution, error) {
 // Execute checks the gates and synchronously creates the accepted audit record.
 // The request context applies to admission. Accepted work uses the engine context.
 func (e *Engine) Execute(ctx context.Context, request ExecuteRequest) (Execution, error) {
+	select {
+	case e.pause <- struct{}{}:
+		defer func() { <-e.pause }()
+	case <-ctx.Done():
+		return reject(Execution{
+			IdempotencyKey: request.IdempotencyKey, Source: request.Source, DeviceID: request.DeviceID,
+			ControlTemplateID: request.ControlTemplateID, CreatedAt: time.Now(),
+		}, "Canceled", ctx.Err())
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 

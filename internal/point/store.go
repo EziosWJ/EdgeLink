@@ -312,6 +312,47 @@ func (s *Store) commit(key pointKey, value PointValue) PointValue {
 	return value
 }
 
+// Rebind atomically replaces the configuration-derived plans while preserving
+// values for points that still exist with the same data type. New points start
+// at init quality and removed points disappear. Callers must serialize Rebind
+// with task commits (the runtime updates mutex covers both).
+func (s *Store) Rebind(bundle *config.Bundle) error {
+	if bundle == nil {
+		return fmt.Errorf("point store requires a config bundle")
+	}
+	next, err := NewStore(bundle)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maxRevision := s.revision
+	for key, value := range next.values {
+		current, ok := s.values[key]
+		if !ok || current.DataType != value.DataType {
+			continue
+		}
+		next.values[key] = current
+		maxRevision = max(maxRevision, current.Revision)
+	}
+	s.values = next.values
+	s.orderedKeys = next.orderedKeys
+	s.channelPoints = next.channelPoints
+	s.tasks = next.tasks
+	s.stalePoints = next.stalePoints
+	s.virtual = next.virtual
+	s.virtualKeys = next.virtualKeys
+	s.revision = maxRevision
+	now := time.Now()
+	changed := make([]PointValue, 0, len(s.values))
+	for _, value := range s.values {
+		changed = append(changed, value)
+	}
+	// Recompute every virtual point against the preserved values.
+	s.refreshVirtual(changed, &now, true)
+	return nil
+}
+
 // Get returns a copy of one point's current value.
 func (s *Store) Get(deviceID, pointID string) (PointValue, bool) {
 	s.mu.RLock()

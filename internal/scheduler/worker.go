@@ -57,6 +57,8 @@ func (c *linkConn) record(err error) error {
 
 type worker struct {
 	ctx                 context.Context
+	cancel              context.CancelFunc
+	done                chan struct{}
 	conn                *linkConn
 	executor            *modbus.Executor
 	diagnostics         *diagnostics.RingBuffer
@@ -97,6 +99,7 @@ func newWorker(ctx context.Context, cfg ChannelConfig) (*worker, error) {
 	}
 	w := &worker{
 		ctx:                 ctx,
+		done:                make(chan struct{}),
 		conn:                conn,
 		executor:            modbus.NewExecutor(conn),
 		diagnostics:         ring,
@@ -316,6 +319,7 @@ func earlier(a, b time.Time) time.Time {
 }
 
 func (w *worker) run() {
+	defer close(w.done)
 	defer w.shutdown()
 	w.setConnected(w.conn.IsOpen())
 	for w.waitUntil(w.nextTx) {
