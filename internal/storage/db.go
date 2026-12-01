@@ -34,6 +34,8 @@ type Storage struct {
 	degraded atomic.Bool
 	written  atomic.Uint64
 	dropped  atomic.Uint64
+
+	forwardEvicted atomic.Uint64
 }
 
 // Stats is the storage health summary exposed through the REST API.
@@ -41,6 +43,7 @@ type Stats struct {
 	Degraded       bool   `json:"storage_degraded"`
 	HistoryWritten uint64 `json:"history_written_total"`
 	HistoryDropped uint64 `json:"history_dropped_total"`
+	ForwardEvicted uint64 `json:"forward_evicted_total"`
 }
 
 // Open creates the data directory if needed and opens edgelink.db there.
@@ -131,6 +134,7 @@ func (s *Storage) Stats() Stats {
 		Degraded:       s.Degraded(),
 		HistoryWritten: s.written.Load(),
 		HistoryDropped: s.dropped.Load(),
+		ForwardEvicted: s.forwardEvicted.Load(),
 	}
 }
 
