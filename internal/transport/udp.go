@@ -83,12 +83,20 @@ func (c *UDPConn) FlushInput() error {
 }
 
 func (c *UDPConn) Write(ctx context.Context, frame []byte, timeout time.Duration) error {
+	_, err := c.WriteFrame(ctx, frame, timeout)
+	return err
+}
+
+func (c *UDPConn) WriteFrame(ctx context.Context, frame []byte, timeout time.Duration) (bool, error) {
 	if !c.IsOpen() {
-		return net.ErrClosed
+		return false, net.ErrClosed
 	}
-	return writeNetwork(ctx, c.conn, timeout, func() error {
-		_, err := c.conn.WriteToUDPAddrPort(frame, c.remote)
-		return err
+	return writeNetwork(ctx, c.conn, timeout, func(ctx context.Context) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		n, err := c.conn.WriteToUDPAddrPort(frame, c.remote)
+		return n > 0, err
 	})
 }
 

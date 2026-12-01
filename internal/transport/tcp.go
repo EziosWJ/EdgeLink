@@ -57,10 +57,15 @@ func (c *TCPConn) FlushInput() error {
 }
 
 func (c *TCPConn) Write(ctx context.Context, frame []byte, timeout time.Duration) error {
+	_, err := c.WriteFrame(ctx, frame, timeout)
+	return err
+}
+
+func (c *TCPConn) WriteFrame(ctx context.Context, frame []byte, timeout time.Duration) (bool, error) {
 	if !c.IsOpen() {
-		return net.ErrClosed
+		return false, net.ErrClosed
 	}
-	return writeNetwork(ctx, c.conn, timeout, func() error { return writeAll(ctx, c.conn, frame) })
+	return writeNetwork(ctx, c.conn, timeout, func(ctx context.Context) (bool, error) { return writeAll(ctx, c.conn, frame) })
 }
 
 func (c *TCPConn) Read(buf []byte, deadline time.Time) (int, error) {

@@ -48,4 +48,7 @@ type TransactionResult struct {
 	RawRX    []byte
 	Duration time.Duration
 	Err      error
+
+	// MayHaveSent is independent of frame encoding and includes partial writes.
+	MayHaveSent bool
 }

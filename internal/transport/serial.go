@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"go.bug.st/serial"
@@ -71,38 +72,60 @@ func (c *SerialConn) FlushInput() error {
 }
 
 func (c *SerialConn) Write(ctx context.Context, frame []byte, timeout time.Duration) error {
+	_, err := c.WriteFrame(ctx, frame, timeout)
+	return err
+}
+
+func (c *SerialConn) WriteFrame(ctx context.Context, frame []byte, timeout time.Duration) (bool, error) {
 	if !c.IsOpen() {
-		return net.ErrClosed
+		return false, net.ErrClosed
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	port, data := c.port, bytes.Clone(frame)
-	done := make(chan error, 1)
+	type writeResult struct {
+		sent bool
+		err  error
+	}
+	done := make(chan writeResult, 1)
+	// The writer and timeout path compete to claim the native write.
+	var claimed atomic.Bool
 	retire := make(chan bool, 1)
 	closed := make(chan struct{})
 	go func() {
-		err := writeAll(ctx, port, data)
-		done <- err
+		var result writeResult
+		if claimed.CompareAndSwap(false, true) {
+			result.sent, result.err = writeAll(ctx, port, data)
+		}
+		done <- result
 		if <-retire {
 			_ = port.Close()
 			close(closed)
 		}
 	}()
 	select {
-	case err := <-done:
+	case result := <-done:
 		retire <- false
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return result.sent, ctx.Err()
 		}
-		return err
+		return result.sent, result.err
 	case <-ctx.Done():
+		// If the native write already started, its byte count may be
+		// unavailable until after this call returns.
+		mayHaveSent := !claimed.CompareAndSwap(false, true)
+		select {
+		case result := <-done:
+			mayHaveSent = result.sent
+		default:
+		}
 		retire <- true
 		c.port = nil
 		c.retiring = closed
-		return ctx.Err()
+		return mayHaveSent, ctx.Err()
 	}
 }
 

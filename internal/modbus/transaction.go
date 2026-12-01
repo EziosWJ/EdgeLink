@@ -88,7 +88,7 @@ func (e *Executor) Execute(ctx context.Context, req Request, timeout time.Durati
 	if mode == transport.ModeTCP {
 		e.nextTxID++
 	}
-	if result.Err = e.conn.Write(ctx, result.RawTX, time.Until(deadline)); result.Err != nil {
+	if result.MayHaveSent, result.Err = transport.WriteFrame(ctx, e.conn, result.RawTX, time.Until(deadline)); result.Err != nil {
 		// A failed send may have left a partial request in the TCP stream.
 		if streamSocket {
 			_ = e.conn.Close()

@@ -36,46 +36,62 @@ type Conn interface {
 	Mode() Mode
 }
 
-func writeAll(ctx context.Context, w io.Writer, frame []byte) error {
+// WriteFrame reports whether any bytes were or may have been sent. An error
+// from a transport without byte-count evidence leaves delivery uncertain.
+func WriteFrame(ctx context.Context, conn Conn, frame []byte, timeout time.Duration) (bool, error) {
+	if writer, ok := conn.(interface {
+		WriteFrame(context.Context, []byte, time.Duration) (bool, error)
+	}); ok {
+		return writer.WriteFrame(ctx, frame, timeout)
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return true, conn.Write(ctx, frame, timeout)
+}
+
+func writeAll(ctx context.Context, w io.Writer, frame []byte) (bool, error) {
+	sent := false
 	for len(frame) > 0 {
 		if err := ctx.Err(); err != nil {
-			return err
+			return sent, err
 		}
 		n, err := w.Write(frame)
+		sent = sent || n > 0
 		if err != nil {
-			return err
+			return sent, err
 		}
 		if n == 0 {
-			return io.ErrShortWrite
+			return sent, io.ErrShortWrite
 		}
 		frame = frame[n:]
 	}
-	return nil
+	return sent, nil
 }
 
-func writeNetwork(ctx context.Context, conn net.Conn, timeout time.Duration, write func() error) error {
+func writeNetwork(ctx context.Context, conn net.Conn, timeout time.Duration, write func(context.Context) (bool, error)) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	deadline, _ := ctx.Deadline()
 	if err := conn.SetWriteDeadline(deadline); err != nil {
-		return err
+		return false, err
 	}
 	done := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		_ = conn.SetWriteDeadline(time.Now())
 		close(done)
 	})
-	err := write()
+	sent, err := write(ctx)
 	if !stop() {
 		<-done
 	}
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return sent, ctx.Err()
 	}
-	return err
+	return sent, err
 }
 
 func drainSocket(conn syscall.Conn, stream bool) error {
