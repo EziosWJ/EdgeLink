@@ -147,8 +147,11 @@ type ControlTemplate struct {
 	Name          string         `json:"name"`
 	Params        []ControlParam `json:"params"`
 	Preconditions []Condition    `json:"preconditions"`
-	Steps         []ControlStep  `json:"steps"`
-	CleanupSteps  []ControlStep  `json:"cleanup_steps"`
+	// ScriptID delegates orchestration to an on_control script in the same
+	// template. It excludes Steps and CleanupSteps.
+	ScriptID     string        `json:"script_id,omitempty"`
+	Steps        []ControlStep `json:"steps"`
+	CleanupSteps []ControlStep `json:"cleanup_steps"`
 }
 
 type ControlParam struct {

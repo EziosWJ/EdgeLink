@@ -90,6 +90,31 @@ func TestValidBoundaryConfiguration(t *testing.T) {
 	assertIssue(t, b.Validate(), "address_range", "modbus_slave.mappings[3].control_binding.status_register", "error")
 }
 
+func TestControlScriptBinding(t *testing.T) {
+	b := fixture(t)
+	tpl := &b.Templates[0]
+	tpl.Scripts = []Script{{ID: "scr_ctrl", Enabled: true, Trigger: &ScriptTrigger{Mode: "on_control"}, Source: "return"}}
+	ctrl := &tpl.ControlTemplates[0]
+	ctrl.ScriptID, ctrl.Steps = "scr_ctrl", nil
+	if issues := b.Validate(); len(issues) != 0 {
+		t.Fatalf("valid script-orchestrated control rejected: %+v", issues)
+	}
+
+	ctrl.ScriptID = "scr_missing"
+	assertIssue(t, b.Validate(), "missing_reference", "templates[0].control_templates[0].script_id", "error")
+
+	tpl.Scripts[0].Enabled = false
+	ctrl.ScriptID = "scr_ctrl"
+	assertIssue(t, b.Validate(), "script_binding", "templates[0].control_templates[0].script_id", "error")
+
+	tpl.Scripts[0].Enabled = true
+	ctrl.Steps = []ControlStep{{ID: "step_write", Type: "modbus_write", FunctionCode: 6, Address: intPtr(20), ValueExpr: "params.value"}}
+	assertIssue(t, b.Validate(), "script_binding", "templates[0].control_templates[0].script_id", "error")
+
+	ctrl.ScriptID, ctrl.Steps = "", nil
+	assertIssue(t, b.Validate(), "control_steps", "templates[0].control_templates[0].steps", "error")
+}
+
 func TestCollectsIndependentIssues(t *testing.T) {
 	b := fixture(t)
 	b.Devices[0].SlaveID = -1

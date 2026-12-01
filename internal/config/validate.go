@@ -299,6 +299,7 @@ func (v *validator) template(t *DeviceTemplate, path string) {
 		}
 		v.controlSteps(c.Steps, local, p+".steps")
 		v.controlSteps(c.CleanupSteps, local, p+".cleanup_steps")
+		v.controlScript(t, c, p)
 	}
 	v.rules(t.Rules, local, path+".rules")
 	v.scripts(t.Scripts, local, path+".scripts")
@@ -420,6 +421,31 @@ func (v *validator) condition(c Condition, path string, local *templateIndex) {
 	for i, child := range c.Children {
 		v.condition(child, item(path+".children", i), local)
 	}
+}
+
+// controlScript requires exactly one orchestration form: a script binding or
+// explicit steps. The script must be an enabled on_control script of the same
+// template and is instantiated per device by the script runtime.
+func (v *validator) controlScript(t *DeviceTemplate, c ControlTemplate, path string) {
+	if c.ScriptID == "" {
+		if len(c.Steps) == 0 {
+			v.fail("control_steps", path+".steps", "control template requires at least one step or a script_id")
+		}
+		return
+	}
+	if len(c.Steps) != 0 || len(c.CleanupSteps) != 0 {
+		v.fail("script_binding", path+".script_id", "a script-orchestrated control template cannot declare steps or cleanup_steps")
+	}
+	for _, script := range t.Scripts {
+		if script.ID != c.ScriptID {
+			continue
+		}
+		if !script.Enabled || script.Trigger == nil || script.Trigger.Mode != "on_control" {
+			v.fail("script_binding", path+".script_id", "script %q must be enabled with an on_control trigger", c.ScriptID)
+		}
+		return
+	}
+	v.fail("missing_reference", path+".script_id", "unknown template script %q", c.ScriptID)
 }
 
 func (v *validator) controlSteps(steps []ControlStep, local *templateIndex, path string) {
