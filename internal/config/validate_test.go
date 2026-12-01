@@ -44,6 +44,7 @@ func fixture(t *testing.T) *Bundle {
 	b.System.HistoryMaxMB = 16
 	b.System.ForwardQueueMaxMB = 8
 	b.ModbusSlave.Enabled = true
+	b.ModbusSlave.ListenAddr = "127.0.0.1:0"
 	b.ModbusSlave.Mappings = []SlaveMapping{
 		{ID: "map_read", RegisterType: "holding", Address: 0, DataType: "uint32", Access: "ro", SourcePoint: "dev_meter.pt_counter"},
 		{ID: "map_write", RegisterType: "holding", Address: 2, DataType: "uint16", Access: "wo",

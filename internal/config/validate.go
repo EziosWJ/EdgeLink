@@ -1,9 +1,11 @@
 package config
 
 import (
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"math/big"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -579,6 +581,114 @@ func (v *validator) forward(targets []ForwardTarget, scripts map[string]bool) {
 		if t.TransformScriptID != "" && !scripts[t.TransformScriptID] {
 			v.fail("missing_reference", p+".transform_script_id", "unknown global script %q", t.TransformScriptID)
 		}
+		if t.Enabled {
+			v.forwardTarget(t, p)
+		}
+	}
+}
+
+// forwardTarget checks the adapter-specific settings the runtime requires for
+// an enabled target. Disabled drafts may keep incomplete targets.
+func (v *validator) forwardTarget(t ForwardTarget, p string) {
+	if t.Format != "" && t.Format != "json_default" {
+		v.fail("forward_format", p+".format", "unsupported payload format %q", t.Format)
+	}
+	switch t.Trigger.Mode {
+	case "", "periodic", "on_change", "event":
+	default:
+		v.fail("forward_trigger", p+".trigger.mode", "unsupported trigger mode %q", t.Trigger.Mode)
+	}
+	if t.Trigger.IntervalMS < 0 {
+		v.fail("forward_trigger", p+".trigger.interval_ms", "interval cannot be negative")
+	}
+	queue := t.Queue
+	if queue.MaxItems < 0 || queue.BatchSize < 0 || queue.RetryMinMS < 0 ||
+		queue.RetryMaxMS < 0 || queue.MaxPayloadBytes < 0 {
+		v.fail("forward_queue", p+".queue", "queue settings cannot be negative")
+	}
+	if queue.RetryMaxMS != 0 && queue.RetryMaxMS < queue.RetryMinMS {
+		v.fail("forward_queue", p+".queue.retry_max_ms", "retry max cannot be less than retry min")
+	}
+	switch t.Type {
+	case "mqtt":
+		if t.MQTT == nil {
+			v.fail("forward_config", p+".mqtt", "mqtt target requires mqtt settings")
+			return
+		}
+		if strings.TrimSpace(t.MQTT.Broker) == "" {
+			v.fail("forward_config", p+".mqtt.broker", "broker is required")
+		}
+		if strings.TrimSpace(t.MQTT.Topic) == "" {
+			v.fail("forward_config", p+".mqtt.topic", "topic is required")
+		}
+		if t.MQTT.QoS < 0 || t.MQTT.QoS > 2 {
+			v.fail("forward_config", p+".mqtt.qos", "qos must be 0, 1 or 2")
+		}
+		if t.MQTT.ControlAckTopic != "" && t.MQTT.ControlSubTopic == "" {
+			v.fail("forward_config", p+".mqtt.control_ack_topic", "an ack topic requires a control subscription topic")
+		}
+	case "http":
+		if t.HTTP == nil || strings.TrimSpace(t.HTTP.URL) == "" {
+			v.fail("forward_config", p+".http.url", "url is required")
+			return
+		}
+		parsed, err := url.Parse(t.HTTP.URL)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			v.fail("forward_config", p+".http.url", "expected an http or https URL")
+		}
+		switch strings.ToUpper(t.HTTP.Method) {
+		case "", "GET", "POST", "PUT", "PATCH", "DELETE":
+		default:
+			v.fail("forward_config", p+".http.method", "unsupported HTTP method %q", t.HTTP.Method)
+		}
+		if t.HTTP.TimeoutMS < 0 {
+			v.fail("forward_config", p+".http.timeout_ms", "timeout cannot be negative")
+		}
+	case "tcp_custom":
+		v.customProtocol(t.TCPCustom, p+".tcp_custom", false)
+	case "udp_custom":
+		v.customProtocol(t.UDPCustom, p+".udp_custom", true)
+	}
+}
+
+func (v *validator) customProtocol(protocol *CustomProtocol, path string, udp bool) {
+	if protocol == nil {
+		v.fail("forward_config", path, "target requires custom protocol settings")
+		return
+	}
+	if strings.TrimSpace(protocol.Host) == "" {
+		v.fail("forward_config", path+".host", "host is required")
+	}
+	if protocol.Port < 1 || protocol.Port > 65535 {
+		v.fail("forward_config", path+".port", "port must be in 1..65535")
+	}
+	if protocol.AckTimeoutMS < 0 {
+		v.fail("forward_config", path+".ack_timeout_ms", "timeout cannot be negative")
+	}
+	switch protocol.AckMode {
+	case "none":
+	case "match":
+		if protocol.AckHex == "" && protocol.AckRegex == "" && protocol.AckLength <= 0 {
+			v.fail("forward_config", path+".ack_mode", "match mode requires ack_hex, ack_regex or ack_length")
+		}
+	default:
+		v.fail("forward_config", path+".ack_mode", "ack_mode must be match or none")
+	}
+	if protocol.AckHex != "" {
+		if _, err := hex.DecodeString(protocol.AckHex); err != nil {
+			v.fail("forward_config", path+".ack_hex", "ack_hex must be valid hexadecimal")
+		}
+	}
+	if protocol.AckRegex != "" {
+		if _, err := regexp.Compile(protocol.AckRegex); err != nil {
+			v.fail("forward_config", path+".ack_regex", "invalid regular expression: %v", err)
+		}
+	}
+	if protocol.AckLength < 0 {
+		v.fail("forward_config", path+".ack_length", "ack length cannot be negative")
+	}
+	if udp && protocol.AckLength > 1400 {
+		v.fail("forward_config", path+".ack_length", "UDP datagrams cannot exceed 1400 bytes")
 	}
 }
 
@@ -693,6 +803,9 @@ type statusSlot struct {
 func (v *validator) slave(slave ModbusSlave) {
 	if slave.Enabled && (slave.UnitID < 1 || slave.UnitID > 247) {
 		v.fail("slave_id_range", "modbus_slave.unit_id", "unit ID must be in 1..247")
+	}
+	if slave.Enabled && strings.TrimSpace(slave.ListenAddr) == "" {
+		v.fail("slave_config", "modbus_slave.listen_addr", "listen address is required when enabled")
 	}
 	if base := slave.StatusBaseAddress; base != nil && (*base < 0 || *base >= addressSpace) {
 		v.fail("address_range", "modbus_slave.status_base_address", "status base address must be in 0..65535")
