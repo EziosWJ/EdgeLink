@@ -8,7 +8,10 @@ require (
 	golang.org/x/sys v0.36.0
 )
 
-require golang.org/x/exp v0.0.0-20250620022241-b7579e27df2b // indirect
+require (
+	golang.org/x/exp v0.0.0-20250620022241-b7579e27df2b // indirect
+	golang.org/x/sync v0.17.0 // indirect
+)
 
 require (
 	github.com/creack/goselect v0.1.2 // indirect

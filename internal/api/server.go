@@ -15,8 +15,14 @@ import (
 	"github.com/EziosWJ/EdgeLink/internal/storage"
 )
 
+// ForwardReporter exposes the forwarding queues to the metrics endpoint.
+type ForwardReporter interface {
+	Backlog() int64
+	Evicted() uint64
+}
+
 type queries struct {
-	bundle      *config.Bundle
+	bundle      func() *config.Bundle
 	store       *point.Store
 	scheduler   *scheduler.ChannelManager
 	diagnostics *diagnostics.RingBuffer
@@ -24,6 +30,7 @@ type queries struct {
 	version     string
 	startedAt   time.Time
 	storage     StorageService
+	forward     ForwardReporter
 }
 
 // StorageService exposes persisted history, faults and storage health.
@@ -34,19 +41,62 @@ type StorageService interface {
 	Stats() storage.Stats
 }
 
+// Services groups the optional runtime integrations served by the REST API.
+// BundleProvider, when set, is consulted for every request so that a
+// hot-published configuration is reflected immediately.
+type Services struct {
+	Bundle         *config.Bundle
+	BundleProvider func() *config.Bundle
+	Store          *point.Store
+	Scheduler      *scheduler.ChannelManager
+	Diagnostics    *diagnostics.RingBuffer
+	Bus            *event.Bus
+	Version        string
+	Controls       ControlService
+	Storage        StorageService
+	Config         ConfigService
+	Diag           *DiagHandlers
+	Forward        ForwardReporter
+}
+
 // NewHandler serves read-only queries for the lifetime of the active bundle.
 func NewHandler(bundle *config.Bundle, store *point.Store, manager *scheduler.ChannelManager, ring *diagnostics.RingBuffer, bus *event.Bus, version string) http.Handler {
-	return NewHandlerWithServices(bundle, store, manager, ring, bus, version, nil, nil)
+	return NewHandlerWithOptions(Services{
+		Bundle: bundle, Store: store, Scheduler: manager, Diagnostics: ring, Bus: bus, Version: version,
+	})
 }
 
 // NewHandlerWithControls serves query and control routes without persistence.
 func NewHandlerWithControls(bundle *config.Bundle, store *point.Store, manager *scheduler.ChannelManager, ring *diagnostics.RingBuffer, bus *event.Bus, version string, controls ControlService) http.Handler {
-	return NewHandlerWithServices(bundle, store, manager, ring, bus, version, controls, nil)
+	return NewHandlerWithOptions(Services{
+		Bundle: bundle, Store: store, Scheduler: manager, Diagnostics: ring, Bus: bus,
+		Version: version, Controls: controls,
+	})
 }
 
 // NewHandlerWithServices additionally serves persisted history and faults.
 func NewHandlerWithServices(bundle *config.Bundle, store *point.Store, manager *scheduler.ChannelManager, ring *diagnostics.RingBuffer, bus *event.Bus, version string, controls ControlService, persistence StorageService) http.Handler {
-	q := &queries{bundle: bundle, store: store, scheduler: manager, diagnostics: ring, bus: bus, version: version, startedAt: time.Now(), storage: persistence}
+	return NewHandlerWithOptions(Services{
+		Bundle: bundle, Store: store, Scheduler: manager, Diagnostics: ring, Bus: bus,
+		Version: version, Controls: controls, Storage: persistence,
+	})
+}
+
+// NewHandlerWithOptions serves the complete v1 API for the supplied services.
+func NewHandlerWithOptions(services Services) http.Handler {
+	provider := services.BundleProvider
+	static := services.Bundle
+	if static == nil {
+		static = &config.Bundle{}
+	}
+	if provider == nil {
+		provider = func() *config.Bundle { return static }
+	}
+	q := &queries{
+		bundle: provider, store: services.Store, scheduler: services.Scheduler,
+		diagnostics: services.Diagnostics, bus: services.Bus, version: services.Version,
+		startedAt: time.Now(), storage: services.Storage, forward: services.Forward,
+	}
 	mux := http.NewServeMux()
 	for pattern, handler := range map[string]http.HandlerFunc{
 		"/api/v1/health":                        q.health,
@@ -58,15 +108,34 @@ func NewHandlerWithServices(bundle *config.Bundle, store *point.Store, manager *
 	} {
 		mux.HandleFunc(pattern, requireMethod(http.MethodGet, handler))
 	}
-	if controls != nil {
-		c := controlHandlers{service: controls}
+	if services.Controls != nil {
+		c := controlHandlers{service: services.Controls}
 		mux.HandleFunc("/api/v1/controls/execute", requireMethod(http.MethodPost, c.execute))
 		mux.HandleFunc("/api/v1/controls/{exec_id}", requireMethod(http.MethodGet, c.get))
 		mux.HandleFunc("/api/v1/controls", requireMethod(http.MethodGet, c.list))
 	}
-	if persistence != nil {
+	if services.Storage != nil {
 		mux.HandleFunc("/api/v1/history", requireMethod(http.MethodGet, q.history))
 		mux.HandleFunc("/api/v1/faults", requireMethod(http.MethodGet, q.faults))
+	}
+	if services.Config != nil {
+		c := configHandlers{service: services.Config}
+		mux.HandleFunc("/api/v1/config/active", requireMethod(http.MethodGet, c.active))
+		mux.HandleFunc("/api/v1/config/draft", requireMethod(http.MethodGet, c.getDraft))
+		mux.HandleFunc("/api/v1/config/draft", requireMethod(http.MethodPut, c.putDraft))
+		mux.HandleFunc("/api/v1/config/draft/validate", requireMethod(http.MethodPost, c.validateDraft))
+		mux.HandleFunc("/api/v1/config/draft/diff", requireMethod(http.MethodPost, c.diffDraft))
+		mux.HandleFunc("/api/v1/config/publish", requireMethod(http.MethodPost, c.publish))
+		mux.HandleFunc("/api/v1/config/revisions", requireMethod(http.MethodGet, c.revisions))
+		mux.HandleFunc("/api/v1/config/rollback/{revision}", requireMethod(http.MethodPost, c.rollback))
+		mux.HandleFunc("/api/v1/config/export", requireMethod(http.MethodGet, c.export))
+		mux.HandleFunc("/api/v1/config/import", requireMethod(http.MethodPost, c.importBundle))
+	}
+	if services.Diag != nil {
+		mux.HandleFunc("/api/v1/diagnostics/frames/stream", requireMethod(http.MethodGet, services.Diag.Stream))
+		mux.HandleFunc("/api/v1/diagnostics/manual-tx", requireMethod(http.MethodPost, services.Diag.ManualTX))
+		mux.HandleFunc("/api/v1/diagnostics/capture/start", requireMethod(http.MethodPost, services.Diag.CaptureStart))
+		mux.HandleFunc("/api/v1/diagnostics/capture/stop", requireMethod(http.MethodPost, services.Diag.CaptureStop))
 	}
 	mux.HandleFunc("/", notFound)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +146,13 @@ func NewHandlerWithServices(bundle *config.Bundle, store *point.Store, manager *
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func (q *queries) currentBundle() *config.Bundle {
+	if bundle := q.bundle(); bundle != nil {
+		return bundle
+	}
+	return &config.Bundle{}
 }
 
 func requireMethod(method string, handler http.HandlerFunc) http.HandlerFunc {

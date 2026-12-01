@@ -20,15 +20,16 @@ type healthResponse struct {
 }
 
 func (q *queries) health(w http.ResponseWriter, _ *http.Request) {
+	bundle := q.currentBundle()
 	status := "ok"
-	for _, channel := range q.bundle.Channels {
+	for _, channel := range bundle.Channels {
 		if metrics, active := q.scheduler.ChannelStats(channel.ID); active && !metrics.Connected {
 			status = "degraded"
 			break
 		}
 	}
 	if status == "ok" {
-		for _, device := range q.bundle.Devices {
+		for _, device := range bundle.Devices {
 			if health, active := q.scheduler.DeviceHealth(device.ID); active && health.State != scheduler.Online {
 				status = "degraded"
 				break
@@ -40,7 +41,7 @@ func (q *queries) health(w http.ResponseWriter, _ *http.Request) {
 		status = "degraded"
 	}
 	writeJSON(w, http.StatusOK, healthResponse{
-		Status: status, Version: q.version, ActiveRevision: q.bundle.Revision,
+		Status: status, Version: q.version, ActiveRevision: bundle.Revision,
 		UptimeSec: int64(time.Since(q.startedAt) / time.Second), StorageDegraded: degraded,
 	})
 }
@@ -51,6 +52,7 @@ type metricsResponse struct {
 	DiskFreeMB        *float64         `json:"disk_free_mb"`
 	DroppedRuleEvents uint64           `json:"dropped_rule_events"`
 	ForwardBacklog    uint64           `json:"forward_backlog"`
+	ForwardEvicted    uint64           `json:"forward_evicted_total"`
 	StorageDegraded   bool             `json:"storage_degraded"`
 	HistoryWritten    uint64           `json:"history_written_total"`
 	HistoryDropped    uint64           `json:"history_dropped_total"`
@@ -73,11 +75,16 @@ type channelMetrics struct {
 }
 
 func (q *queries) metrics(w http.ResponseWriter, _ *http.Request) {
+	bundle := q.currentBundle()
 	rss, diskFree := hostMetrics()
 	result := metricsResponse{
 		RSSMB: rss, Goroutines: runtime.NumGoroutine(), DiskFreeMB: diskFree,
 		DroppedRuleEvents: q.bus.Metrics().DroppedRuleEvents,
-		Channels:          make([]channelMetrics, 0, len(q.bundle.Channels)),
+		Channels:          make([]channelMetrics, 0, len(bundle.Channels)),
+	}
+	if q.forward != nil {
+		result.ForwardBacklog = uint64(max(q.forward.Backlog(), 0))
+		result.ForwardEvicted = q.forward.Evicted()
 	}
 	if q.storage != nil {
 		stats := q.storage.Stats()
@@ -86,7 +93,7 @@ func (q *queries) metrics(w http.ResponseWriter, _ *http.Request) {
 		result.HistoryDropped = stats.HistoryDropped
 	}
 	uptime := max(time.Since(q.startedAt).Seconds(), 1)
-	for _, channel := range q.bundle.Channels {
+	for _, channel := range bundle.Channels {
 		current, active := q.scheduler.ChannelStats(channel.ID)
 		if !active {
 			continue
@@ -167,9 +174,10 @@ func (q *queries) deviceStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items := make([]statusItem, 0, len(q.bundle.Channels)+len(q.bundle.Devices))
-	connected := make(map[string]bool, len(q.bundle.Channels))
-	for _, channel := range q.bundle.Channels {
+	bundle := q.currentBundle()
+	items := make([]statusItem, 0, len(bundle.Channels)+len(bundle.Devices))
+	connected := make(map[string]bool, len(bundle.Channels))
+	for _, channel := range bundle.Channels {
 		metrics, active := q.scheduler.ChannelStats(channel.ID)
 		connected[channel.ID] = metrics.Connected
 		item := statusItem{
@@ -187,7 +195,7 @@ func (q *queries) deviceStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, item)
 	}
-	for _, device := range q.bundle.Devices {
+	for _, device := range bundle.Devices {
 		item := statusItem{
 			EntityType: "device", ChannelID: device.ChannelID, DeviceID: device.ID, Status: "disabled",
 		}

@@ -9,6 +9,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/EziosWJ/EdgeLink/internal/config"
@@ -57,6 +58,9 @@ type Runtime struct {
 	// Serialize commits with publication, including scans and virtual values
 	// computed from points collected on different channels.
 	updates   sync.Mutex
+	applyMu   sync.Mutex
+	bundle    atomic.Pointer[config.Bundle]
+	lifetime  context.Context
 	logger    *slog.Logger
 	cancel    context.CancelFunc
 	done      chan struct{}
@@ -112,6 +116,7 @@ func NewRuntime(ctx context.Context, bundle *config.Bundle, logger *slog.Logger,
 		done:         make(chan struct{}),
 		lostChannels: make(map[string]struct{}),
 	}
+	r.bundle.Store(bundle)
 	defer func() {
 		if err != nil {
 			cancel()
@@ -121,6 +126,7 @@ func NewRuntime(ctx context.Context, bundle *config.Bundle, logger *slog.Logger,
 
 	// The supervisor cancels each component in dependency order.
 	lifetime := context.WithoutCancel(ctx)
+	r.lifetime = lifetime
 	r.Scheduler, err = scheduler.PrepareManager(lifetime, r.expandChannels(bundle))
 	if err != nil {
 		return nil, fmt.Errorf("prepare scheduler: %w", err)
@@ -133,23 +139,12 @@ func NewRuntime(ctx context.Context, bundle *config.Bundle, logger *slog.Logger,
 	if err != nil {
 		return nil, fmt.Errorf("initialize controls: %w", err)
 	}
-	rules, err := rule.NewEngine(bundle, r, r.submitRuleControl, logger)
-	if err != nil {
+	if err := r.replaceRules(bundle); err != nil {
 		return nil, fmt.Errorf("initialize rules: %w", err)
 	}
-	rulesCtx, stopRules := context.WithCancel(lifetime)
-	r.stopRules = stopRules
-	r.rulesDone = make(chan struct{})
-	initial, batches := r.SubscribeRules(rulesCtx)
-	go func() {
-		defer close(r.rulesDone)
-		rules.Run(rulesCtx, initial, batches)
-	}()
-	r.Scripts, err = script.NewRunner(lifetime, bundle, store, r, r.Controls, logger)
-	if err != nil {
+	if err := r.replaceScripts(bundle); err != nil {
 		return nil, fmt.Errorf("initialize scripts: %w", err)
 	}
-	r.Controls.SetScriptInvoker(r.Scripts)
 	if settings.storage != nil {
 		// History uses the uncanceled lifetime so shutdown can stop acquisition
 		// before draining the final batches.
@@ -272,14 +267,59 @@ func (r *Runtime) run(ctx context.Context) {
 	}
 }
 
+// CurrentBundle returns the bundle currently serving the runtime.
+func (r *Runtime) CurrentBundle() *config.Bundle {
+	return r.bundle.Load()
+}
+
+func (r *Runtime) replaceRules(bundle *config.Bundle) error {
+	engine, err := rule.NewEngine(bundle, r, r.submitRuleControl, r.logger)
+	if err != nil {
+		return err
+	}
+	r.stopRulesEngine()
+	ctx, cancel := context.WithCancel(r.lifetime)
+	initial, batches := r.SubscribeRules(ctx)
+	done := make(chan struct{})
+	r.stopRules, r.rulesDone = cancel, done
+	go func() {
+		defer close(done)
+		engine.Run(ctx, initial, batches)
+	}()
+	return nil
+}
+
+func (r *Runtime) stopRulesEngine() {
+	if r.stopRules == nil {
+		return
+	}
+	r.stopRules()
+	<-r.rulesDone
+	r.stopRules, r.rulesDone = nil, nil
+}
+
+func (r *Runtime) replaceScripts(bundle *config.Bundle) error {
+	r.stopScripts()
+	runner, err := script.NewRunner(r.lifetime, bundle, r.Store, r, r.Controls, r.logger)
+	if err != nil {
+		return err
+	}
+	r.Scripts = runner
+	r.Controls.SetScriptInvoker(runner)
+	return nil
+}
+
+func (r *Runtime) stopScripts() {
+	if r.Scripts == nil {
+		return
+	}
+	r.Scripts.Close()
+	r.Scripts = nil
+}
+
 func (r *Runtime) shutdown() {
-	if r.stopRules != nil {
-		r.stopRules()
-		<-r.rulesDone
-	}
-	if r.Scripts != nil {
-		r.Scripts.Close()
-	}
+	r.stopRulesEngine()
+	r.stopScripts()
 	if r.Controls != nil {
 		r.Controls.Close()
 	}
