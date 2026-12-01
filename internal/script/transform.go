@@ -24,18 +24,15 @@ type TransformEngine struct {
 	scripts map[string]transformScript
 }
 
-// NewTransformEngine compiles every enabled global script whose trigger is
-// absent. Other scripts belong to the trigger runtime and are not addressable
-// as transforms.
+// NewTransformEngine compiles every global script so that any configured
+// transform reference is addressable. Trigger-based scripts still run through
+// the trigger runtime; the compiled copy here is only used by forwarding.
 func NewTransformEngine(bundle *config.Bundle) (*TransformEngine, error) {
 	if bundle == nil {
 		return nil, fmt.Errorf("transform engine requires a config bundle")
 	}
 	t := &TransformEngine{scripts: make(map[string]transformScript)}
 	for _, source := range bundle.Scripts {
-		if !source.Enabled || source.Trigger != nil {
-			continue
-		}
 		proto, err := compile(source.Source, source.ID)
 		if err != nil {
 			return nil, fmt.Errorf("transform script %q: %w", source.ID, err)
@@ -47,6 +44,12 @@ func NewTransformEngine(bundle *config.Bundle) (*TransformEngine, error) {
 		t.scripts[source.ID] = transformScript{proto: proto, timeout: timeout}
 	}
 	return t, nil
+}
+
+// Has reports whether scriptID can be used as a transform.
+func (t *TransformEngine) Has(scriptID string) bool {
+	_, ok := t.scripts[scriptID]
+	return ok
 }
 
 // Transform runs one transform script against payload and returns its string

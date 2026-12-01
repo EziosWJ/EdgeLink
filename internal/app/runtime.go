@@ -16,6 +16,7 @@ import (
 	"github.com/EziosWJ/EdgeLink/internal/control"
 	"github.com/EziosWJ/EdgeLink/internal/diagnostics"
 	"github.com/EziosWJ/EdgeLink/internal/event"
+	"github.com/EziosWJ/EdgeLink/internal/forward"
 	"github.com/EziosWJ/EdgeLink/internal/modbus"
 	"github.com/EziosWJ/EdgeLink/internal/point"
 	"github.com/EziosWJ/EdgeLink/internal/rule"
@@ -49,6 +50,7 @@ type Runtime struct {
 	Diagnostics *diagnostics.RingBuffer
 	Controls    *control.Engine
 	Scripts     *script.Runner
+	Forward     *forward.Manager
 
 	Storage   *storage.Storage
 	History   *storage.HistoryWriter
@@ -144,6 +146,9 @@ func NewRuntime(ctx context.Context, bundle *config.Bundle, logger *slog.Logger,
 	}
 	if err := r.replaceScripts(bundle); err != nil {
 		return nil, fmt.Errorf("initialize scripts: %w", err)
+	}
+	if err := r.startForward(bundle); err != nil {
+		return nil, fmt.Errorf("initialize forwarding: %w", err)
 	}
 	if settings.storage != nil {
 		// History uses the uncanceled lifetime so shutdown can stop acquisition
@@ -317,7 +322,71 @@ func (r *Runtime) stopScripts() {
 	r.Scripts = nil
 }
 
+// startForward starts one worker per enabled forwarding target. Forwarding
+// requires persistent storage so that a target outage cannot lose samples.
+func (r *Runtime) startForward(bundle *config.Bundle) error {
+	if !hasEnabledForwardTargets(bundle) {
+		return nil
+	}
+	if r.Storage == nil {
+		return errors.New("forwarding requires persistent storage")
+	}
+	transform, err := script.NewTransformEngine(bundle)
+	if err != nil {
+		return err
+	}
+	for _, target := range bundle.ForwardTargets {
+		if target.Enabled && target.TransformScriptID != "" && !transform.Has(target.TransformScriptID) {
+			return fmt.Errorf("forward target %q references unknown transform script %q",
+				target.ID, target.TransformScriptID)
+		}
+	}
+	manager, err := forward.NewManager(r.lifetime, forward.Options{
+		Bundle: bundle, Storage: r.Storage, Bus: r.Bus, Store: r.Store,
+		Controls: r.Controls, Transformer: transform, Logger: r.logger,
+	})
+	if err != nil {
+		return err
+	}
+	r.Forward = manager
+	return nil
+}
+
+func hasEnabledForwardTargets(bundle *config.Bundle) bool {
+	for _, target := range bundle.ForwardTargets {
+		if target.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runtime) stopForward() {
+	if r.Forward == nil {
+		return
+	}
+	r.Forward.Close()
+	r.Forward = nil
+}
+
+// Backlog reports the current forwarding queue depth for metrics.
+func (r *Runtime) Backlog() int64 {
+	if r.Forward == nil {
+		return 0
+	}
+	return r.Forward.Stats().Backlog
+}
+
+// Evicted reports the process-lifetime forwarding queue evictions.
+func (r *Runtime) Evicted() uint64 {
+	if r.Forward == nil {
+		return 0
+	}
+	return r.Forward.Stats().Evicted
+}
+
 func (r *Runtime) shutdown() {
+	r.stopForward()
 	r.stopRulesEngine()
 	r.stopScripts()
 	if r.Controls != nil {

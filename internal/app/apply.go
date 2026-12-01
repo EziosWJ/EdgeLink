@@ -162,10 +162,33 @@ func (r *Runtime) ApplyBundle(ctx context.Context, bundle *config.Bundle) (Apply
 	return report, nil
 }
 
-// applyAuxiliary restarts forwarding targets, the Modbus slave and dynamic
-// diagnostics. It is a no-op until those components are configured.
-func (r *Runtime) applyAuxiliary(_ context.Context, _, _ *config.Bundle, _ config.Plan) error {
+// applyAuxiliary restarts forwarding targets and the Modbus slave. Channel and
+// automation state have already been swapped when it runs, so a failure here
+// restores the previous auxiliary components itself.
+func (r *Runtime) applyAuxiliary(_ context.Context, old, next *config.Bundle, plan config.Plan) error {
+	if !forwardReconfigure(old, next, plan) {
+		return nil
+	}
+	r.stopForward()
+	if err := r.startForward(next); err != nil {
+		if restartErr := r.startForward(old); restartErr != nil {
+			r.logger.Error("compensation: restore forwarding failed", "error", restartErr)
+		}
+		return err
+	}
 	return nil
+}
+
+func forwardReconfigure(old, next *config.Bundle, plan config.Plan) bool {
+	if plan.ScriptsChanged || len(plan.ForwardTargets.Added) != 0 ||
+		len(plan.ForwardTargets.Updated) != 0 || len(plan.ForwardTargets.Removed) != 0 {
+		return true
+	}
+	if old == nil || next == nil {
+		return old != next
+	}
+	return old.System.NodeID != next.System.NodeID ||
+		old.System.ForwardQueueMaxMB != next.System.ForwardQueueMaxMB
 }
 
 func (r *Runtime) compensate(ctx context.Context, old *config.Bundle, plan config.Plan, previous map[string]scheduler.ChannelConfig, touched map[string]struct{}) {
