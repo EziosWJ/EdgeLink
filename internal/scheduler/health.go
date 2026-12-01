@@ -18,6 +18,7 @@ const (
 type DeviceHealth struct {
 	State               HealthState
 	ConsecutiveFailures int
+	LastSuccessAt       time.Time
 }
 
 type deviceState struct {
@@ -34,7 +35,11 @@ func (d *deviceState) available() bool {
 func (d *deviceState) record(result modbus.TransactionResult, now time.Time, timing Timing) {
 	if result.Err == nil {
 		// A valid exception still proves communication with the device.
-		d.health = DeviceHealth{State: Online}
+		d.health.State = Online
+		d.health.ConsecutiveFailures = 0
+		if result.Response.ExceptionCode == 0 {
+			d.health.LastSuccessAt = now
+		}
 		d.nextProbe = time.Time{}
 		return
 	}

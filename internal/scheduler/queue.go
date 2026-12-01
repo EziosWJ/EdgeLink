@@ -8,8 +8,9 @@ const (
 )
 
 type queuedJob struct {
-	request SubmitRequest
-	added   time.Time
+	request          SubmitRequest
+	added            time.Time
+	stopCancellation *func() bool
 }
 
 type jobQueue struct {
@@ -38,9 +39,12 @@ func (q *jobQueue) best() int {
 }
 
 func (q *jobQueue) take(i int) SubmitRequest {
-	req := q.jobs[i].request
+	job := q.jobs[i]
+	if job.stopCancellation != nil {
+		(*job.stopCancellation)()
+	}
 	copy(q.jobs[i:q.size-1], q.jobs[i+1:q.size])
 	q.size--
 	q.jobs[q.size] = queuedJob{}
-	return req
+	return job.request
 }

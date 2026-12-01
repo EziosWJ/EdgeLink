@@ -13,6 +13,7 @@ type ChannelManager struct {
 	channels map[string]*worker
 	devices  map[string]*worker
 	cancel   context.CancelFunc
+	start    sync.Once
 	workers  sync.WaitGroup
 }
 
@@ -21,6 +22,17 @@ var _ Manager = (*ChannelManager)(nil)
 // NewManager starts one worker per configured channel after validating all
 // channel and task descriptions.
 func NewManager(ctx context.Context, configs []ChannelConfig) (*ChannelManager, error) {
+	m, err := PrepareManager(ctx, configs)
+	if err != nil {
+		return nil, err
+	}
+	m.Start()
+	return m, nil
+}
+
+// PrepareManager validates channel and task descriptions so consumers can
+// subscribe to acquisition events before the workers start.
+func PrepareManager(ctx context.Context, configs []ChannelConfig) (*ChannelManager, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	m := &ChannelManager{
 		channels: make(map[string]*worker, len(configs)),
@@ -46,20 +58,27 @@ func NewManager(ctx context.Context, configs []ChannelConfig) (*ChannelManager, 
 		}
 		m.channels[cfg.ID] = w
 	}
-	for _, w := range m.channels {
-		m.workers.Add(1)
-		go func() {
-			defer m.workers.Done()
-			w.run()
-		}()
-	}
 	return m, nil
+}
+
+// Start launches the configured workers once.
+func (m *ChannelManager) Start() {
+	m.start.Do(func() {
+		for _, w := range m.channels {
+			m.workers.Add(1)
+			go func() {
+				defer m.workers.Done()
+				w.run()
+			}()
+		}
+	})
 }
 
 // Close cancels workers, completes queued submissions with cancellation, and
 // waits for all workers to close their connections. It is safe to call twice.
 func (m *ChannelManager) Close() {
 	m.cancel()
+	m.Start() // Workers also drain any queued submissions if closed before Start.
 	m.workers.Wait()
 }
 
