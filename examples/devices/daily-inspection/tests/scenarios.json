@@ -1,0 +1,33 @@
+[
+  {
+    "id": "F01",
+    "source": "protocol.md#F01",
+    "fixture": "nominal",
+    "actions": [
+      "read_status",
+      "run:check",
+      "run:check"
+    ],
+    "timeout_ms": 3000,
+    "expect": {
+      "requests": [
+        {
+          "fc": 3,
+          "address": 120,
+          "quantity": 1
+        }
+      ],
+      "responses": [
+        [
+          26
+        ]
+      ],
+      "fields": {
+        "status_word": 26,
+        "records:temperature": 1,
+        "records:inspection/check/morning": 1
+      }
+    },
+    "reset": "fixture"
+  }
+]

@@ -106,7 +106,7 @@ func TestOpenAppliesSchemaAndReopensIdempotently(t *testing.T) {
 	}
 	rows.Close()
 	sort.Strings(tables)
-	want := []string{"config_draft", "config_revisions", "control_executions", "fault_events",
+	want := []string{"config_draft", "config_revisions", "control_executions", "device_records", "device_state", "fault_events",
 		"forward_queue", "point_history", "schema_migrations"}
 	if strings.Join(tables, ",") != strings.Join(want, ",") {
 		t.Fatalf("tables = %v, want %v", tables, want)
@@ -121,8 +121,8 @@ func TestOpenAppliesSchemaAndReopensIdempotently(t *testing.T) {
 	}
 	defer reopened.Close()
 	var applied int
-	if err := reopened.read.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&applied); err != nil || applied != 2 {
-		t.Fatalf("reopened migration rows = %d, %v, want 2", applied, err)
+	if err := reopened.read.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&applied); err != nil || applied != 3 {
+		t.Fatalf("reopened migration rows = %d, %v, want 3", applied, err)
 	}
 	if err := reopened.InsertHistory(context.Background(), []HistoryRow{{
 		TSMS: time.Now().UnixMilli(), DeviceID: "dev", PointID: "pt", DataType: "uint16",

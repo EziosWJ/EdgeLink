@@ -1,0 +1,42 @@
+{
+  "id": "tpl_protection_relay",
+  "version": "1.0.0",
+  "name": "合成保护继电器",
+  "tasks": [
+    {
+      "id": "status",
+      "name": "保护继电器",
+      "mode": "periodic",
+      "interval_ms": 1000,
+      "enabled": true,
+      "function_code": 3,
+      "start_address": 110,
+      "quantity": 1
+    }
+  ],
+  "points": [
+    {
+      "id": "status_word",
+      "address": 110,
+      "name": "保护继电器",
+      "task_id": "status",
+      "data_type": "uint16"
+    }
+  ],
+  "virtual_points": [],
+  "control_templates": [],
+  "rules": [],
+  "scripts": [
+    {
+      "id": "check",
+      "enabled": true,
+      "source_file": "business.lua",
+      "trigger": {
+        "mode": "on_point_change",
+        "points": [
+          "status_word"
+        ]
+      }
+    }
+  ]
+}

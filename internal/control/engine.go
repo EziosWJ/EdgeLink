@@ -15,10 +15,11 @@ import (
 )
 
 type deviceTarget struct {
-	channel   string
-	slaveID   uint8
-	enabled   bool
-	templates map[string]config.ControlTemplate
+	packageVersion string
+	channel        string
+	slaveID        uint8
+	enabled        bool
+	templates      map[string]config.ControlTemplate
 }
 
 type Engine struct {
@@ -33,11 +34,12 @@ type Engine struct {
 	// pause serializes admission with configuration publication. Execute
 	// acquires it for its admission phase; BeginPublish holds it while the
 	// publisher waits for in-flight sequences and applies a new bundle.
-	pause   chan struct{}
-	active  map[string]struct{}
-	manual  map[string]struct{}
-	runs    sync.WaitGroup
-	scripts ScriptInvoker
+	pause      chan struct{}
+	completion map[string]chan struct{}
+	active     map[string]struct{}
+	manual     map[string]struct{}
+	runs       sync.WaitGroup
+	scripts    ScriptInvoker
 }
 
 // NewEngine uses the supplied validated, immutable bundle. Use one engine per
@@ -54,7 +56,7 @@ func NewEngine(ctx context.Context, bundle *config.Bundle, sched Scheduler, poin
 	e := &Engine{
 		ctx: ctx, cancel: cancel, scheduler: sched, points: points, audit: audit,
 		devices: make(map[string]deviceTarget), active: make(map[string]struct{}),
-		pause: make(chan struct{}, 1), manual: make(map[string]struct{}),
+		completion: make(map[string]chan struct{}), pause: make(chan struct{}, 1), manual: make(map[string]struct{}),
 	}
 	if len(scripts) == 1 {
 		e.scripts = scripts[0]
@@ -80,7 +82,7 @@ func buildDeviceTargets(bundle *config.Bundle) map[string]deviceTarget {
 	devices := make(map[string]deviceTarget, len(bundle.Devices))
 	for _, device := range bundle.Devices {
 		devices[device.ID] = deviceTarget{
-			channel: device.ChannelID, slaveID: uint8(device.SlaveID),
+			packageVersion: device.PackageVersion, channel: device.ChannelID, slaveID: uint8(device.SlaveID),
 			enabled:   device.Enabled && enabledChannels[device.ChannelID],
 			templates: templates[templateKey{device.TemplateID, device.TemplateVersion}],
 		}
@@ -211,6 +213,15 @@ func (e *Engine) Execute(ctx context.Context, request ExecuteRequest) (Execution
 	if err != nil {
 		return reject(record, "InvalidControl", fmt.Errorf("%w: %w", ErrInvalidControl, err))
 	}
+	if device.packageVersion != "" {
+		for _, steps := range [][]step{main, cleanup} {
+			for _, s := range steps {
+				if s.kind == "modbus_write" {
+					return reject(record, "WriteNotAuthorized", fmt.Errorf("%w: package write requires independent field authorization", ErrPrecondition))
+				}
+			}
+		}
+	}
 	scriptID, invoker := "", ScriptInvoker(nil)
 	if tmpl.ScriptID != "" {
 		if e.scripts == nil {
@@ -244,6 +255,7 @@ func (e *Engine) Execute(ctx context.Context, request ExecuteRequest) (Execution
 	if !created {
 		return stored, nil
 	}
+	e.completion[record.ExecID] = make(chan struct{})
 	e.active[request.DeviceID] = struct{}{}
 	e.runs.Add(1)
 	if scriptID != "" {
@@ -312,4 +324,29 @@ func (e *Engine) checkPreconditions(device string, source []config.Condition) er
 		conditions = append(conditions, compiled)
 	}
 	return rule.MatchSnapshotConditions(conditions, e.points.Snapshot())
+}
+
+// Wait observes completion without holding the admission lock. Canceling an
+// observer cannot cancel or retry an already admitted physical command.
+func (e *Engine) Wait(ctx context.Context, id string) (Execution, error) {
+	e.mu.Lock()
+	done := e.completion[id]
+	e.mu.Unlock()
+	if done != nil {
+		select {
+		case <-ctx.Done():
+			return Execution{}, ctx.Err()
+		case <-e.ctx.Done():
+			return Execution{}, e.ctx.Err()
+		case <-done:
+		}
+	}
+	result, ok, err := e.Get(id)
+	if err != nil {
+		return result, err
+	}
+	if !ok || result.FinishedAt == nil {
+		return result, ErrStorageUnavailable
+	}
+	return result, ctx.Err()
 }

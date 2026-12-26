@@ -1,0 +1,888 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EdgeLink device package v1 / template",
+  "type": "object",
+  "required": [
+    "id",
+    "version",
+    "name",
+    "tasks",
+    "points",
+    "virtual_points",
+    "control_templates",
+    "rules",
+    "scripts"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "#/$defs/stableID"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "description": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Task"
+      },
+      "minItems": 0
+    },
+    "points": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Point",
+        "required": [
+          "task_id"
+        ]
+      },
+      "minItems": 0
+    },
+    "virtual_points": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/VirtualPoint"
+      },
+      "minItems": 0
+    },
+    "control_templates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ControlTemplate"
+      },
+      "minItems": 0
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Rule"
+      },
+      "minItems": 0
+    },
+    "scripts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Script"
+      },
+      "minItems": 0
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "stableID": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{1,63}$"
+    },
+    "Task": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "mode",
+        "function_code",
+        "start_address",
+        "quantity",
+        "enabled"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/stableID"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "mode": {
+          "enum": [
+            "periodic",
+            "conditional",
+            "event"
+          ]
+        },
+        "interval_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "function_code": {
+          "enum": [
+            1,
+            2,
+            3,
+            4
+          ]
+        },
+        "start_address": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "quantity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000
+        },
+        "priority": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "enum": [
+                  "periodic"
+                ]
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "required": [
+              "interval_ms"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "function_code": {
+                "enum": [
+                  3,
+                  4
+                ]
+              }
+            },
+            "required": [
+              "function_code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "quantity": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 125
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Point": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "address",
+        "data_type"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/stableID"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "task_id": {
+          "$ref": "#/$defs/stableID"
+        },
+        "address": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "data_type": {
+          "enum": [
+            "bool",
+            "int16",
+            "uint16",
+            "int32",
+            "uint32",
+            "float32",
+            "int64",
+            "uint64",
+            "float64",
+            "string"
+          ]
+        },
+        "bit_offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15
+        },
+        "byte_order": {
+          "enum": [
+            "ABCD",
+            "CDAB",
+            "BADC",
+            "DCBA"
+          ]
+        },
+        "byte_len": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "string_swap_bytes": {
+          "type": "boolean"
+        },
+        "scale": {
+          "type": "number"
+        },
+        "offset": {
+          "type": "number"
+        },
+        "formula": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "enum_map": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "unit": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "min_valid": {},
+        "max_valid": {},
+        "stale_after_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "history": {
+          "$ref": "#/$defs/History"
+        }
+      },
+      "additionalProperties": false
+    },
+    "History": {
+      "type": "object",
+      "required": [
+        "policy"
+      ],
+      "properties": {
+        "policy": {
+          "enum": [
+            "none",
+            "periodic",
+            "on_change",
+            "deadband",
+            "all",
+            "on_event"
+          ]
+        },
+        "interval_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "deadband": {},
+        "min_interval_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "VirtualPoint": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "data_type",
+        "source"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/stableID"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "data_type": {
+          "enum": [
+            "bool",
+            "int16",
+            "uint16",
+            "int32",
+            "uint32",
+            "float32",
+            "int64",
+            "uint64",
+            "float64",
+            "string"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "expression": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "depends_on": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "minItems": 0
+        },
+        "history": {
+          "$ref": "#/$defs/History"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ControlTemplate": {
+      "type": "object",
+      "required": [
+        "id",
+        "name"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/stableID"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ControlParam"
+          },
+          "minItems": 0
+        },
+        "preconditions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          },
+          "minItems": 0
+        },
+        "show_as_query": {
+          "type": "boolean"
+        },
+        "script_id": {
+          "$ref": "#/$defs/stableID"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ControlStep"
+          },
+          "minItems": 0
+        },
+        "cleanup_steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ControlStep"
+          },
+          "minItems": 0
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "steps"
+          ],
+          "properties": {
+            "steps": {
+              "minItems": 1
+            },
+            "script_id": false
+          }
+        },
+        {
+          "required": [
+            "script_id"
+          ],
+          "properties": {
+            "steps": {
+              "maxItems": 0
+            },
+            "cleanup_steps": {
+              "maxItems": 0
+            }
+          }
+        }
+      ]
+    },
+    "ControlParam": {
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "required"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/stableID"
+        },
+        "type": {
+          "enum": [
+            "bool",
+            "int16",
+            "uint16",
+            "int32",
+            "uint32",
+            "float32",
+            "int64",
+            "uint64",
+            "float64",
+            "string"
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "default": {},
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ControlStep": {
+      "type": "object",
+      "required": [
+        "id",
+        "type"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/stableID"
+        },
+        "type": {
+          "enum": [
+            "modbus_read",
+            "modbus_write",
+            "read_back",
+            "delay",
+            "check_point"
+          ]
+        },
+        "function_code": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "address": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "data_type": {
+          "enum": [
+            "bool",
+            "int16",
+            "uint16",
+            "int32",
+            "uint32",
+            "float32",
+            "int64",
+            "uint64",
+            "float64",
+            "string"
+          ]
+        },
+        "value_expr": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "expected_expr": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "quantity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 125
+        },
+        "read_fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Point"
+          },
+          "minItems": 1
+        },
+        "read_retries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "read_window_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "delay_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "confirm_retries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "confirm_window_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "point": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "condition": {
+          "$ref": "#/$defs/Condition"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "modbus_read"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "function_code",
+              "address",
+              "quantity",
+              "read_fields"
+            ],
+            "properties": {
+              "function_code": {
+                "enum": [
+                  3,
+                  4
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "modbus_write"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "function_code",
+              "address",
+              "data_type",
+              "value_expr"
+            ],
+            "properties": {
+              "function_code": {
+                "enum": [
+                  5,
+                  6,
+                  15,
+                  16
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "read_back"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "function_code",
+              "address",
+              "data_type",
+              "expected_expr"
+            ],
+            "properties": {
+              "function_code": {
+                "enum": [
+                  1,
+                  2,
+                  3,
+                  4
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "delay"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "delay_ms"
+            ],
+            "properties": {}
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "check_point"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "point"
+            ],
+            "properties": {}
+          }
+        }
+      ]
+    },
+    "Condition": {
+      "type": "object",
+      "required": [
+        "op"
+      ],
+      "properties": {
+        "op": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "point": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "value": {},
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          },
+          "minItems": 0
+        },
+        "allow_non_good": {
+          "type": "boolean"
+        },
+        "require_good_quality": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Rule": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "type",
+        "when"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/stableID"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "type": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "when": {
+          "$ref": "#/$defs/Condition"
+        },
+        "target_device_id": {
+          "$ref": "#/$defs/stableID"
+        },
+        "target_task_id": {
+          "$ref": "#/$defs/stableID"
+        },
+        "target_point": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "value": {},
+        "control_template_id": {
+          "$ref": "#/$defs/stableID"
+        },
+        "params": {
+          "type": "object"
+        },
+        "cooldown_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Script": {
+      "type": "object",
+      "required": [
+        "id",
+        "enabled",
+        "source_file",
+        "trigger"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/stableID"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "trigger": {
+          "$ref": "#/$defs/ScriptTrigger"
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000
+        },
+        "source_file": {
+          "const": "business.lua"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ScriptTrigger": {
+      "type": "object",
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "on_point_change",
+            "on_interval",
+            "on_control"
+          ]
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/stableID"
+          },
+          "minItems": 1
+        },
+        "interval_ms": {
+          "type": "integer",
+          "minimum": 500
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "enum": [
+                  "on_point_change"
+                ]
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "required": [
+              "points"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "enum": [
+                  "on_interval"
+                ]
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "required": [
+              "interval_ms"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

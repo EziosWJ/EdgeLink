@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EdgeLink device package v1 / manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "manufacturer",
+    "model",
+    "package_version",
+    "protocol_version",
+    "firmware",
+    "capabilities",
+    "requires",
+    "state_version"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "manufacturer": {
+      "type": "string",
+      "pattern": "^[^.:/\\\\\\s\\x00-\\x1f][^:/\\\\\\x00-\\x1f]*$"
+    },
+    "model": {
+      "type": "string",
+      "pattern": "^[^.:/\\\\\\s\\x00-\\x1f][^:/\\\\\\x00-\\x1f]*$"
+    },
+    "package_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "protocol_version": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "firmware": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "realtime",
+          "event_history",
+          "fault_history",
+          "inspection"
+        ]
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "requires": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runtime",
+        "features"
+      ],
+      "properties": {
+        "runtime": {
+          "type": "string",
+          "pattern": "^>=(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        }
+      }
+    },
+    "state_version": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}

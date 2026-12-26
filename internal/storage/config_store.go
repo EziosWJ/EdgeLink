@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/EziosWJ/EdgeLink/internal/config"
 	"time"
 )
 
@@ -145,12 +146,21 @@ func (s *Storage) CreateRevision(ctx context.Context, schemaVersion int, payload
 // ActivateRevision atomically supersedes the current active revision(s) and
 // marks the target revision active. Only the status column is updated.
 func (s *Storage) ActivateRevision(ctx context.Context, revision int64) error {
+	return s.ActivateMigratedRevision(ctx, revision, nil, nil)
+}
+
+// ActivateMigratedRevision binds schema changes and the active revision to a
+// single SQLite commit. Readers see either the previous state or the new state.
+func (s *Storage) ActivateMigratedRevision(ctx context.Context, revision int64, old, next *config.Bundle) error {
 	tx, endWrite, err := s.beginWrite(ctx, true)
 	if err != nil {
 		return fmt.Errorf("storage: begin config revision activation: %w", err)
 	}
 	defer endWrite()
 
+	if err = migrateDevices(ctx, tx, old, next); err != nil {
+		return err
+	}
 	var exists int
 	err = tx.QueryRowContext(ctx, `SELECT 1 FROM config_revisions WHERE revision = ?`, revision).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -334,4 +344,42 @@ func unixMillis(at time.Time) int64 {
 		return time.Now().UnixMilli()
 	}
 	return at.UnixMilli()
+}
+
+func migrateDevices(ctx context.Context, tx *sql.Tx, old, next *config.Bundle) error {
+	if old == nil || next == nil {
+		return nil
+	}
+	previous := map[string]config.DeviceInstance{}
+	for _, d := range old.Devices {
+		previous[d.ID] = d
+	}
+	for _, d := range next.Devices {
+		before, exists := previous[d.ID]
+		if !exists || before.StateVersion == d.StateVersion {
+			continue
+		}
+		if before.PackageVersion == "" && d.StateVersion == 1 {
+			continue
+		}
+		moves := d.StateRenames
+		reverse := before.StateVersion == d.StateVersion+1
+		if reverse {
+			moves = before.StateRenames
+		}
+		if len(moves) == 0 || (!reverse && before.StateVersion+1 != d.StateVersion) {
+			return fmt.Errorf("device %s: no migration for state %d to %d", d.ID, before.StateVersion, d.StateVersion)
+		}
+		for i := range moves {
+			m := moves[i]
+			if reverse {
+				m = moves[len(moves)-1-i]
+				m.From, m.To = m.To, m.From
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE device_state SET name=? WHERE device=? AND script=? AND progress=0 AND name=?", m.To, d.ID, m.Script, m.From); err != nil {
+				return fmt.Errorf("device %s migration %s: %w", d.ID, m.From, err)
+			}
+		}
+	}
+	return nil
 }

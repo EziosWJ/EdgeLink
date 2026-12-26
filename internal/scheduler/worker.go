@@ -68,13 +68,15 @@ type worker struct {
 	timing              Timing
 	wake                chan struct{}
 
-	mu         sync.Mutex
-	queue      jobQueue
-	metrics    ChannelMetrics
-	tasks      map[taskKey]*taskState
-	devices    []*deviceState
-	deviceByID map[string]*deviceState
-	highRun    int
+	mu          sync.Mutex
+	queue       jobQueue
+	metrics     ChannelMetrics
+	tasks       map[taskKey]*taskState
+	devices     []*deviceState
+	deviceByID  map[string]*deviceState
+	highRun     int
+	controlTurn map[string]uint64
+	turn        uint64
 
 	// Only the worker goroutine touches connection and transaction timing.
 	nextTx      time.Time
@@ -281,6 +283,16 @@ func (w *worker) nextJob(now time.Time) (SubmitRequest, time.Time) {
 	var index int
 	if w.queue.size != 0 {
 		index = w.queue.best()
+		// Select the least recently served device within the control class.
+		// A device's own steps keep submission order.
+		if w.queue.jobs[index].request.Kind == JobControl {
+			for i := index + 1; i < w.queue.size; i++ {
+				a, b := w.queue.jobs[index].request, w.queue.jobs[i].request
+				if b.Kind == JobControl && a.Priority == b.Priority && w.controlTurn[b.DeviceID] < w.controlTurn[a.DeviceID] {
+					index = i
+				}
+			}
+		}
 		best = &w.queue.jobs[index]
 	}
 	if poll != nil && (w.highRun >= highQuota || best == nil ||
@@ -294,6 +306,13 @@ func (w *worker) nextJob(now time.Time) (SubmitRequest, time.Time) {
 	}
 	if best != nil {
 		req := w.queue.take(index)
+		if req.Kind == JobControl {
+			if w.controlTurn == nil {
+				w.controlTurn = make(map[string]uint64)
+			}
+			w.turn++
+			w.controlTurn[req.DeviceID] = w.turn
+		}
 		if req.Priority >= PriorityNormal {
 			w.highRun = 0
 		} else if w.highRun < highQuota {

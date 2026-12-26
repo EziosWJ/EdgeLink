@@ -95,6 +95,15 @@ func Diff(oldBundle, newBundle *Bundle) Plan {
 		addAffected(affected, oldDevices[id].ChannelID)
 	}
 	for _, id := range plan.Devices.Updated {
+		a, b := oldDevices[id], newDevices[id]
+		if a.PackageVersion != "" && b.PackageVersion != "" {
+			x, y := oldTemplates[templateRef{a.TemplateID, a.TemplateVersion}], newTemplates[templateRef{b.TemplateID, b.TemplateVersion}]
+			a.PackageVersion, a.TemplateVersion, a.StateRenames, a.StateVersion = "", "", nil, 0
+			b.PackageVersion, b.TemplateVersion, b.StateRenames, b.StateVersion = "", "", nil, 0
+			if x != nil && y != nil && reflect.DeepEqual(a, b) && reflect.DeepEqual(x.Tasks, y.Tasks) && reflect.DeepEqual(x.Points, y.Points) && reflect.DeepEqual(x.VirtualPoints, y.VirtualPoints) {
+				continue
+			}
+		}
 		addAffected(affected, oldDevices[id].ChannelID)
 		addAffected(affected, newDevices[id].ChannelID)
 	}
@@ -109,6 +118,7 @@ func Diff(oldBundle, newBundle *Bundle) Plan {
 }
 
 type deviceScripts struct {
+	version string
 	scripts []Script
 	tasks   []string
 }
@@ -128,7 +138,7 @@ func deviceAutomation(bundle *Bundle, templates map[templateRef]*DeviceTemplate)
 		if len(template.Rules) > 0 {
 			rules[device.ID] = template.Rules
 		}
-		automation := deviceScripts{scripts: template.Scripts}
+		automation := deviceScripts{version: device.PackageVersion, scripts: template.Scripts}
 		for _, task := range template.Tasks {
 			if task.Mode == "conditional" {
 				automation.tasks = append(automation.tasks, task.ID)

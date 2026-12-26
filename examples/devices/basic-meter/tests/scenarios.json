@@ -1,0 +1,5 @@
+[{
+  "id":"F01","fixture":"nominal","source":"protocol.md#F01","timeout_ms":2000,
+  "actions":["read_voltage"],"reset":"fixture",
+  "expect":{"requests":[{"fc":3,"address":100,"quantity":1}],"responses":[[2300]],"fields":{"volts":230}}
+}]

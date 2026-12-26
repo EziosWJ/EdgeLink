@@ -17,6 +17,7 @@ import (
 	"github.com/EziosWJ/EdgeLink/internal/control"
 	"github.com/EziosWJ/EdgeLink/internal/event"
 	"github.com/EziosWJ/EdgeLink/internal/point"
+	"github.com/EziosWJ/EdgeLink/internal/storage"
 	lua "github.com/yuin/gopher-lua"
 )
 
@@ -61,6 +62,9 @@ type Metrics struct {
 }
 
 type Runner struct {
+	gate        sync.RWMutex
+	db          *storage.Storage
+	versions    map[string]string
 	ctx         context.Context
 	cancel      context.CancelFunc
 	points      PointReader
@@ -80,16 +84,22 @@ type reference struct {
 }
 
 type worker struct {
-	runner   *Runner
-	id       event.ScriptOrigin
-	mode     string
-	timeout  time.Duration
-	interval time.Duration
-	lua      *lua.LState
-	chunk    *lua.LFunction
-	state    map[string]any
-	origins  []event.ScriptOrigin // Owned by the Lua worker during invocation.
-	logger   *slog.Logger
+	now          func() time.Time
+	plans        []plan
+	initialized  bool
+	initializing bool
+	qualities    map[string]any
+	pending      *pendingControl
+	runner       *Runner
+	id           event.ScriptOrigin
+	mode         string
+	timeout      time.Duration
+	interval     time.Duration
+	lua          *lua.LState
+	chunk        *lua.LFunction
+	state        map[string]any
+	origins      []event.ScriptOrigin // Owned by the Lua worker during invocation.
+	logger       *slog.Logger
 
 	queue      chan invocation
 	dropNotice chan error
@@ -129,7 +139,15 @@ func (b *tokenBucket) take(now time.Time, rate float64) bool {
 // are instantiated on each enabled device on an enabled channel. Scripts
 // without a trigger are reserved for other consumers of the script source.
 // A nil control executor makes control.execute return an availability error.
-func NewRunner(ctx context.Context, bundle *config.Bundle, points PointReader, runtime Runtime, controls ControlExecutor, logger *slog.Logger) (*Runner, error) {
+func NewRunner(ctx context.Context, bundle *config.Bundle, points PointReader, runtime Runtime, controls ControlExecutor, logger *slog.Logger, stores ...*storage.Storage) (*Runner, error) {
+	r, err := prepare(ctx, bundle, points, runtime, controls, logger, stores...)
+	if err == nil {
+		r.start()
+	}
+	return r, err
+}
+
+func prepare(ctx context.Context, bundle *config.Bundle, points PointReader, runtime Runtime, controls ControlExecutor, logger *slog.Logger, stores ...*storage.Storage) (*Runner, error) {
 	if bundle == nil || points == nil || runtime == nil {
 		return nil, errors.New("script runner requires a bundle, point reader and acquisition runtime")
 	}
@@ -145,6 +163,11 @@ func NewRunner(ctx context.Context, bundle *config.Bundle, points PointReader, r
 		workers: make(map[event.ScriptOrigin]*worker), watchers: make(map[reference][]*worker),
 		conditional: make(map[reference]bool),
 	}
+	if len(stores) > 0 {
+		r.db = stores[0]
+	}
+	r.versions = map[string]string{}
+
 	if err := r.loadBundle(bundle); err != nil {
 		cancel()
 		for _, w := range r.workers {
@@ -152,8 +175,11 @@ func NewRunner(ctx context.Context, bundle *config.Bundle, points PointReader, r
 		}
 		return nil, err
 	}
+	return r, nil
+}
+func (r *Runner) start() {
 	if len(r.watchers) > 0 {
-		initial, batches := runtime.SubscribeRules(ctx)
+		initial, batches := r.runtime.SubscribeRules(r.ctx)
 		r.runs.Add(1)
 		go r.watch(initial, batches)
 	}
@@ -165,7 +191,6 @@ func NewRunner(ctx context.Context, bundle *config.Bundle, points PointReader, r
 			go w.tick()
 		}
 	}
-	return r, nil
 }
 
 func (r *Runner) loadBundle(bundle *config.Bundle) error {
@@ -191,6 +216,7 @@ func (r *Runner) loadBundle(bundle *config.Bundle) error {
 				r.conditional[reference{device.ID, task.ID}] = true
 			}
 		}
+		r.versions[device.ID] = device.PackageVersion
 		if err := r.addScripts(device.ID, t.Scripts); err != nil {
 			return err
 		}
@@ -263,6 +289,10 @@ func (r *Runner) addScript(id event.ScriptOrigin, source config.Script) error {
 		queue:  make(chan invocation, queueCapacity), dropNotice: make(chan error, 1),
 	}
 	w.bindAPI()
+	if err := l.DoString(historyLibrary); err != nil {
+		l.Close()
+		return err
+	}
 	r.workers[id] = w
 	for ref := range refs {
 		r.watchers[ref] = append(r.watchers[ref], w)
@@ -447,7 +477,12 @@ func (w *worker) run() {
 				nextWarning = now.Add(time.Second)
 			}
 		case inv := <-w.queue:
-			err := w.invoke(inv.origins, inv.params)
+			w.runner.gate.RLock()
+			err := w.runner.ctx.Err()
+			if err == nil {
+				err = w.invoke(inv.origins, inv.params)
+			}
+			w.runner.gate.RUnlock()
 			if inv.reply != nil {
 				inv.reply <- err
 			}
@@ -456,22 +491,25 @@ func (w *worker) run() {
 }
 
 func (w *worker) invoke(origins []event.ScriptOrigin, params map[string]any) error {
-	ctx, cancel := context.WithTimeout(w.runner.ctx, w.timeout)
-	defer cancel()
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
 	w.origins = append(slices.Clone(origins), w.id)
-	defer func() { w.origins = nil }()
-	w.lua.SetContext(ctx)
-	defer w.lua.RemoveContext()
-	var args []lua.LValue
-	if params != nil {
-		args = append(args, toLua(w.lua, params))
+	defer func() { w.origins = nil; w.pending = nil }()
+	var err error
+	if len(w.plans) == 0 {
+		w.initializing = !w.initialized
+		err = w.resume(w.chunk, params)
+		w.initializing = false
+		if err != nil {
+			w.plans = nil
+		} else {
+			w.initialized = true
+		}
 	}
-	err := w.lua.CallByParam(lua.P{Fn: w.chunk, NRet: 0, Protect: true}, args...)
-	if ctx.Err() != nil {
-		err = ctx.Err()
+	if err == nil && len(w.plans) > 0 {
+		now := time.Now()
+		if w.now != nil {
+			now = w.now()
+		}
+		err = w.runPlans(now)
 	}
 	if err != nil && w.runner.ctx.Err() == nil {
 		w.logger.Warn("script execution failed", "error", err)

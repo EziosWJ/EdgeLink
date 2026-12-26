@@ -16,6 +16,8 @@ import (
 	"github.com/EziosWJ/EdgeLink/internal/scheduler"
 )
 
+var errDeviceException = errors.New("Modbus exception")
+
 func (e *Engine) run(record Execution, channel string, main, cleanup []step) {
 	defer e.runs.Done()
 
@@ -99,6 +101,10 @@ func (e *Engine) finish(record Execution, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	defer delete(e.active, record.DeviceID)
+	if done := e.completion[record.ExecID]; done != nil {
+		defer delete(e.completion, record.ExecID)
+		defer close(done)
+	}
 
 	now := time.Now()
 	record.FinishedAt = &now
@@ -114,6 +120,16 @@ func (e *Engine) finish(record Execution, err error) {
 	default:
 		record.Status = StatusFailed
 		record.ErrorCode = "StepFailed"
+		switch {
+		case errors.Is(err, scheduler.ErrQueueFull):
+			record.ErrorCode = "QueueFull"
+		case errors.Is(err, errDeviceException):
+			record.ErrorCode = "DeviceException"
+		case errors.Is(err, context.Canceled):
+			record.ErrorCode = "Canceled"
+		case isReadTimeout(err):
+			record.ErrorCode = "Timeout"
+		}
 	}
 	if err != nil {
 		record.ErrorMessage = err.Error()
@@ -256,7 +272,7 @@ func (e *Engine) attempt(ctx context.Context, device, channel string, s step) (m
 		return result, result.Err
 	}
 	if result.Response.ExceptionCode != 0 {
-		return result, fmt.Errorf("Modbus exception 0x%02x", result.Response.ExceptionCode)
+		return result, fmt.Errorf("%w 0x%02x", errDeviceException, result.Response.ExceptionCode)
 	}
 	if s.kind == "read_back" {
 		address := int(s.request.Address)

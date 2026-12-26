@@ -1,0 +1,253 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EdgeLink device package v1 / scenarios",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "source",
+      "fixture",
+      "actions",
+      "timeout_ms",
+      "expect",
+      "reset"
+    ],
+    "properties": {
+      "id": {
+        "type": "string",
+        "pattern": "\\S"
+      },
+      "source": {
+        "type": "string",
+        "pattern": "^protocol\\.md#[^\\s#]+$"
+      },
+      "fixture": {
+        "type": "string",
+        "pattern": "\\S"
+      },
+      "actions": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "minItems": 1
+      },
+      "timeout_ms": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "expect": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "requests",
+          "responses"
+        ],
+        "properties": {
+          "requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/request"
+            },
+            "minItems": 1
+          },
+          "responses": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 65535
+                  },
+                  "minItems": 1,
+                  "maxItems": 65536
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "exception"
+                  ],
+                  "properties": {
+                    "exception": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 255
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "written"
+                  ],
+                  "properties": {
+                    "written": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              ]
+            },
+            "minItems": 1
+          },
+          "fields": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": {
+              "type": "number"
+            }
+          }
+        }
+      },
+      "reset": {
+        "const": "fixture"
+      }
+    }
+  },
+  "minItems": 1,
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fc",
+        "address"
+      ],
+      "properties": {
+        "fc": {
+          "enum": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            15,
+            16
+          ]
+        },
+        "address": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "quantity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "minItems": 1,
+          "maxItems": 1968
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "fc": {
+              "enum": [
+                1,
+                2,
+                3,
+                4
+              ]
+            },
+            "values": false
+          },
+          "required": [
+            "quantity"
+          ]
+        },
+        {
+          "properties": {
+            "fc": {
+              "enum": [
+                5,
+                6,
+                15,
+                16
+              ]
+            },
+            "quantity": false
+          },
+          "required": [
+            "values"
+          ]
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "fc": {
+                "enum": [
+                  3,
+                  4
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "quantity": {
+                "maximum": 125
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fc": {
+                "enum": [
+                  5,
+                  6
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "values": {
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "fc": {
+                "enum": [
+                  16
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "values": {
+                "maxItems": 123
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

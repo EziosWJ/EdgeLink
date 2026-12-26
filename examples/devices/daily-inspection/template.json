@@ -1,0 +1,40 @@
+{
+  "id": "tpl_daily_inspection",
+  "version": "1.0.0",
+  "name": "合成日常巡检",
+  "tasks": [
+    {
+      "id": "status",
+      "name": "日常巡检",
+      "mode": "periodic",
+      "interval_ms": 1000,
+      "enabled": true,
+      "function_code": 3,
+      "start_address": 120,
+      "quantity": 1
+    }
+  ],
+  "points": [
+    {
+      "id": "status_word",
+      "address": 120,
+      "name": "日常巡检",
+      "task_id": "status",
+      "data_type": "uint16"
+    }
+  ],
+  "virtual_points": [],
+  "control_templates": [],
+  "rules": [],
+  "scripts": [
+    {
+      "id": "check",
+      "enabled": true,
+      "source_file": "business.lua",
+      "trigger": {
+        "mode": "on_interval",
+        "interval_ms": 1000
+      }
+    }
+  ]
+}

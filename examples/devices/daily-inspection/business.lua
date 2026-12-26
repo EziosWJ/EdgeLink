@@ -1,0 +1,5 @@
+schedule.daily("08:00", function()
+    local t = point.get("status_word")
+    assert(t and t.quality == "good")
+    assert(record.save("temperature", {degrees=t.value}))
+end, {timezone="Asia/Shanghai", id="morning", missed="run_once"})

@@ -50,7 +50,7 @@ type Runtime struct {
 	Scheduler   *scheduler.ChannelManager
 	Diagnostics *diagnostics.RingBuffer
 	Controls    *control.Engine
-	Scripts     *script.Runner
+	Scripts     *script.Group
 	Forward     *forward.Manager
 	Slave       *slave.Server
 
@@ -311,13 +311,14 @@ func (r *Runtime) stopRulesEngine() {
 }
 
 func (r *Runtime) replaceScripts(bundle *config.Bundle) error {
-	r.stopScripts()
-	runner, err := script.NewRunner(r.lifetime, bundle, r.Store, r, r.Controls, r.logger)
+	group := script.NewGroup(r.lifetime, r.Store, r, r.Controls, r.logger, r.Storage)
+	finish, err := group.Stage(r.lifetime, bundle)
 	if err != nil {
 		return err
 	}
-	r.Scripts = runner
-	r.Controls.SetScriptInvoker(runner)
+	finish(true)
+	r.Scripts = group
+	r.Controls.SetScriptInvoker(group)
 	return nil
 }
 

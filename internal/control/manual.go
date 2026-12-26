@@ -86,6 +86,11 @@ func (e *Engine) admitManualWrite(ctx context.Context, channel, deviceID string,
 	if err := e.admissionContext(ctx); err != nil {
 		return Execution{}, err
 	}
+	for _, target := range e.devices {
+		if target.packageVersion != "" && target.channel == channel && target.slaveID == request.SlaveID {
+			return Execution{}, fmt.Errorf("%w: package write requires independent field authorization", ErrPrecondition)
+		}
+	}
 	if deviceID != "" {
 		device, ok := e.devices[deviceID]
 		if !ok || device.channel != channel || device.slaveID != request.SlaveID {

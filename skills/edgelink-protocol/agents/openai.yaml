@@ -1,0 +1,4 @@
+interface:
+  display_name: "EdgeLink 协议接入"
+  short_description: "从设备协议整理 EdgeLink 模板、业务脚本与隔离模拟验收证据"
+  default_prompt: "使用 $edgelink-protocol 分析设备协议，生成接入包并核对模拟验收结果。"

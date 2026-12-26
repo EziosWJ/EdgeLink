@@ -1,0 +1,6 @@
+{
+  "schema_version": 1, "manufacturer": "synthetic", "model": "basic-meter",
+  "package_version": "1.0.0", "protocol_version": "synthetic-1",
+  "firmware": ["simulation-only"], "capabilities": ["realtime"],
+  "requires": {"runtime": ">=1.0.0", "features": []}, "state_version": 1
+}

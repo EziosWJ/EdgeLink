@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "manufacturer": "synthetic",
+  "model": "fault-history",
+  "package_version": "1.0.0",
+  "protocol_version": "synthetic-1",
+  "firmware": [
+    "simulation-only"
+  ],
+  "capabilities": [
+    "fault_history"
+  ],
+  "requires": {
+    "runtime": ">=1.0.0",
+    "features": [
+      "history.sync",
+      "control.await",
+      "record.commit",
+      "record.checkpoint"
+    ]
+  },
+  "state_version": 1
+}

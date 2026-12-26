@@ -1,6 +1,7 @@
 package script
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,22 +23,39 @@ const (
 
 func (w *worker) bindAPI() {
 	for name, methods := range map[string]map[string]lua.LGFunction{
-		"point":   {"get": w.getPoint, "set": w.setPoint},
-		"task":    {"trigger": w.triggerTask, "enable": w.enableTask},
-		"control": {"execute": w.executeControl},
-		"state":   {"get": w.getState, "set": w.setState},
-		"log":     {"info": w.logMessage(slog.LevelInfo), "warn": w.logMessage(slog.LevelWarn)},
+		"schedule": {"daily": w.register(true), "every": w.register(false)},
+		"point":    {"get": w.getPoint, "set": w.setPoint},
+		"task":     {"trigger": w.triggerTask, "enable": w.enableTask},
+		"control":  {"execute": w.executeControl, "await": w.awaitControl},
+		"record":   {"save": w.persist("save"), "commit": w.persist("commit"), "exists": w.persist("exists"), "checkpoint": w.persist("checkpoint"), "query": w.persist("query")},
+		"state":    {"get": w.getState, "set": w.setState, "load": w.persist("load"), "save": w.persist("state")},
+		"log":      {"info": w.logMessage(slog.LevelInfo), "warn": w.logMessage(slog.LevelWarn)},
 	} {
 		w.lua.SetGlobal(name, w.lua.SetFuncs(w.lua.NewTable(), methods))
 	}
 }
 
+func (w *worker) localReference(name string) (reference, error) {
+	ref, err := resolveReference(w.id.DeviceID, name)
+	if err == nil && w.runner.versions[w.id.DeviceID] != "" && ref.device != w.id.DeviceID {
+		return reference{}, errors.New("package scripts require a local reference")
+	}
+	return ref, err
+}
+
 func (w *worker) getPoint(l *lua.LState) int {
-	ref, err := resolveReference(w.id.DeviceID, l.CheckString(1))
+	ref, err := w.localReference(l.CheckString(1))
 	if err != nil {
 		l.ArgError(1, err.Error())
 	}
 	value, ok := w.runner.points.Get(ref.device, ref.id)
+	if w.qualities != nil {
+		q := "missing"
+		if ok {
+			q = string(value.Quality)
+		}
+		w.qualities[ref.device+"."+ref.id] = q
+	}
 	if !ok {
 		l.Push(lua.LNil)
 		return 1
@@ -61,7 +79,7 @@ func luaTime(at time.Time) lua.LValue {
 }
 
 func (w *worker) setPoint(l *lua.LState) int {
-	ref, err := resolveReference(w.id.DeviceID, l.CheckString(1))
+	ref, err := w.localReference(l.CheckString(1))
 	if err != nil {
 		return pushOK(l, err)
 	}
@@ -75,6 +93,9 @@ func (w *worker) setPoint(l *lua.LState) int {
 func (w *worker) triggerTask(l *lua.LState) int {
 	task := l.CheckString(1)
 	device := l.OptString(2, w.id.DeviceID)
+	if w.runner.versions[w.id.DeviceID] != "" && device != w.id.DeviceID {
+		return pushOK(l, errors.New("package scripts require a local task"))
+	}
 	if task == "" || device == "" {
 		return pushOK(l, errors.New("task and device IDs are required"))
 	}
@@ -94,7 +115,7 @@ func (w *worker) enableTask(l *lua.LState) int {
 }
 
 func (w *worker) executeControl(l *lua.LState) int {
-	ref, err := resolveReference(w.id.DeviceID, l.CheckString(1))
+	ref, err := w.localReference(l.CheckString(1))
 	if err != nil {
 		return pushResult(l, lua.LNil, err)
 	}
@@ -338,3 +359,6 @@ func toLua(l *lua.LState, value any) lua.LValue {
 		return lua.LNil
 	}
 }
+
+//go:embed history.lua
+var historyLibrary string

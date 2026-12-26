@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math/big"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -176,10 +177,12 @@ func (v *validator) channel(c Channel, path string) {
 
 func (v *validator) indexDevices(devices []DeviceInstance, channels map[string]bool, published *Bundle) {
 	previous := make(map[string]templateKey)
+	packages := map[string]DeviceInstance{}
 	publishedTemplates := make(map[templateKey]*DeviceTemplate)
 	if published != nil {
 		for _, d := range published.Devices {
 			previous[d.ID] = keyOf(d)
+			packages[d.ID] = d
 		}
 		for i := range published.Templates {
 			t := &published.Templates[i]
@@ -210,6 +213,21 @@ func (v *validator) indexDevices(devices []DeviceInstance, channels map[string]b
 		key := keyOf(d)
 		idx := v.templates[key]
 		v.devices[d.ID] = idx
+		if d.PackageVersion != "" {
+			if !semver.MatchString(d.PackageVersion) || d.StateVersion < 1 {
+				v.fail("package_version", path, "invalid package or state version")
+			}
+			for j, m := range d.StateRenames {
+				if m.Script == "" || m.From == "" || m.To == "" || m.From == m.To {
+					v.fail("migration", item(path+".state_renames", j), "invalid state rename")
+				}
+			}
+			if old := packages[d.ID]; idx != nil && old.PackageVersion == d.PackageVersion && (!reflect.DeepEqual(idx.template, publishedTemplates[previous[d.ID]]) || old.StateVersion != d.StateVersion || !reflect.DeepEqual(old.StateRenames, d.StateRenames)) {
+				v.fail("package_conflict", path+".package_version", "same package version has different content")
+			}
+		} else if d.StateVersion != 0 || len(d.StateRenames) != 0 {
+			v.fail("migration", path, "state migration requires a versioned package")
+		}
 		if idx == nil {
 			v.fail("missing_reference", path+".template_version", "unknown template %q version %q", key.id, key.version)
 		}

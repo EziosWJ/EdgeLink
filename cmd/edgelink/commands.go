@@ -20,6 +20,7 @@ const commandUsage = `EdgeLink commands:
   edgelink backup -db FILE -out FILE   write a consistent VACUUM INTO snapshot
   edgelink export-config -config FILE | -db FILE | -data DIR [-revision N] [-out FILE]
   edgelink validate -config FILE       validate a configuration bundle
+  edgelink device init|validate|simulate|test|replay|package -dir DIR [-out PATH]
 
 Run "edgelink -help" for gateway flags.`
 
@@ -27,6 +28,8 @@ Run "edgelink -help" for gateway flags.`
 // argument named a command and the exit code to use.
 func runCommand(ctx context.Context, name string, args []string, stdout, stderr io.Writer) (bool, int) {
 	switch name {
+	case "device":
+		return true, runDevice(ctx, args, stdout, stderr)
 	case "backup":
 		return true, runBackup(ctx, args, stdout, stderr)
 	case "export-config":

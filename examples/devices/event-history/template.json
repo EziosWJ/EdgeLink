@@ -1,0 +1,113 @@
+{
+  "id": "tpl_event_history",
+  "version": "1.0.0",
+  "name": "合成事件历史",
+  "tasks": [
+    {
+      "id": "status",
+      "name": "事件历史",
+      "mode": "periodic",
+      "interval_ms": 1000,
+      "enabled": true,
+      "function_code": 3,
+      "start_address": 200,
+      "quantity": 1
+    }
+  ],
+  "points": [
+    {
+      "id": "status_word",
+      "address": 200,
+      "name": "事件历史",
+      "task_id": "status",
+      "data_type": "uint16"
+    }
+  ],
+  "virtual_points": [],
+  "control_templates": [
+    {
+      "id": "directory",
+      "name": "读取目录",
+      "steps": [
+        {
+          "id": "ids",
+          "type": "modbus_read",
+          "function_code": 3,
+          "address": 200,
+          "quantity": 2,
+          "read_fields": [
+            {
+              "id": "latest",
+              "address": 200,
+              "name": "latest",
+              "data_type": "uint16"
+            },
+            {
+              "id": "older",
+              "address": 201,
+              "name": "older",
+              "data_type": "uint16"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "snapshot",
+      "name": "查询快照",
+      "show_as_query": true,
+      "params": [
+        {
+          "name": "index",
+          "type": "uint16",
+          "min": 0,
+          "max": 1,
+          "required": true
+        }
+      ],
+      "steps": [
+        {
+          "id": "select_index",
+          "type": "modbus_write",
+          "function_code": 16,
+          "address": 202,
+          "data_type": "uint16",
+          "value_expr": "params.index"
+        },
+        {
+          "id": "snapshot_words",
+          "type": "modbus_read",
+          "function_code": 3,
+          "address": 203,
+          "quantity": 2,
+          "read_fields": [
+            {
+              "id": "seq",
+              "address": 203,
+              "name": "seq",
+              "data_type": "uint16"
+            },
+            {
+              "id": "code",
+              "address": 204,
+              "name": "code",
+              "data_type": "uint16"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "rules": [],
+  "scripts": [
+    {
+      "id": "check",
+      "enabled": true,
+      "source_file": "business.lua",
+      "trigger": {
+        "mode": "on_interval",
+        "interval_ms": 1000
+      }
+    }
+  ]
+}

@@ -21,6 +21,7 @@ const (
 
 // RetentionConfig controls the logical quotas of the single database.
 type RetentionConfig struct {
+	Records          map[string]RecordQuota
 	HistoryRetention time.Duration
 	HistoryMaxBytes  int64
 	AuditRetention   time.Duration
@@ -124,6 +125,11 @@ func (r *Retention) Prune(ctx context.Context) error {
 	}
 	now := time.Now()
 	var errs []error
+	for kind, quota := range r.config.Records {
+		if err := r.storage.pruneRecords(ctx, kind, quota, now); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if err := r.pruneHistoryExpired(ctx, now); err != nil {
 		errs = append(errs, err)
 	}
@@ -197,6 +203,11 @@ func (r *Retention) historyBytes(ctx context.Context) (int64, error) {
 
 func (r *Retention) pruneAudit(ctx context.Context, now time.Time) error {
 	var errs []error
+	for kind, quota := range r.config.Records {
+		if err := r.storage.pruneRecords(ctx, kind, quota, now); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	cutoff := now.Add(-r.config.AuditRetention).UnixMilli()
 	if _, err := r.storage.execWrite(ctx, false,
 		`DELETE FROM control_executions WHERE created_at < ?`, cutoff); err != nil {

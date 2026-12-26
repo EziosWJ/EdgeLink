@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "manufacturer": "demo",
+  "model": "feeder-iiia",
+  "package_version": "1.0.0",
+  "protocol_version": "modbussim-iiia-1",
+  "firmware": ["simulation-only"],
+  "capabilities": ["realtime", "fault_history"],
+  "requires": {"runtime": ">=1.0.0", "features": []},
+  "state_version": 1
+}

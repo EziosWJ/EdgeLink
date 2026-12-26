@@ -1,0 +1,32 @@
+{
+  "fixture": "nominal",
+  "blocks": [
+    {
+      "address": 300,
+      "access": "ro",
+      "initial": [
+        72,
+        71
+      ]
+    },
+    {
+      "address": 302,
+      "access": "wo",
+      "initial": [
+        0
+      ],
+      "allowed_values": [
+        0,
+        1
+      ]
+    },
+    {
+      "address": 303,
+      "access": "ro",
+      "initial": [
+        72,
+        9
+      ]
+    }
+  ]
+}

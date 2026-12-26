@@ -1,0 +1,7 @@
+{
+  "id":"tpl_meter","version":"1.0.0","name":"合成仪表",
+  "tasks":[{"id":"voltage","name":"电压","mode":"periodic","interval_ms":1000,"enabled":true,"function_code":3,"start_address":100,"quantity":1}],
+  "points":[{"id":"volts","name":"电压","task_id":"voltage","address":100,"data_type":"uint16","scale":0.1,"unit":"V"}],
+  "virtual_points":[],"control_templates":[],"rules":[],
+  "scripts":[{"id":"monitor","enabled":true,"source_file":"business.lua","trigger":{"mode":"on_point_change","points":["volts"]}}]
+}

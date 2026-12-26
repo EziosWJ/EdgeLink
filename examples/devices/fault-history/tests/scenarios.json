@@ -1,0 +1,81 @@
+[
+  {
+    "id": "F01",
+    "source": "protocol.md#F01",
+    "fixture": "nominal",
+    "actions": [
+      "run:check",
+      "run:check"
+    ],
+    "timeout_ms": 3000,
+    "expect": {
+      "requests": [
+        {
+          "fc": 3,
+          "address": 300,
+          "quantity": 2
+        },
+        {
+          "fc": 16,
+          "address": 302,
+          "values": [
+            1
+          ]
+        },
+        {
+          "fc": 3,
+          "address": 303,
+          "quantity": 2
+        },
+        {
+          "fc": 16,
+          "address": 302,
+          "values": [
+            0
+          ]
+        },
+        {
+          "fc": 3,
+          "address": 303,
+          "quantity": 2
+        },
+        {
+          "fc": 3,
+          "address": 300,
+          "quantity": 2
+        }
+      ],
+      "responses": [
+        [
+          72,
+          71
+        ],
+        {
+          "written": 1
+        },
+        [
+          71,
+          8
+        ],
+        {
+          "written": 1
+        },
+        [
+          72,
+          9
+        ],
+        [
+          72,
+          71
+        ]
+      ],
+      "fields": {
+        "records:fault": 2,
+        "checkpoint:check:fault": 72,
+        "seq": 72,
+        "code": 9
+      }
+    },
+    "reset": "fixture"
+  }
+]

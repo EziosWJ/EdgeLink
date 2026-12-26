@@ -1,0 +1,30 @@
+[
+  {
+    "id": "F01",
+    "source": "protocol.md#F01",
+    "fixture": "nominal",
+    "actions": [
+      "read_status"
+    ],
+    "timeout_ms": 3000,
+    "expect": {
+      "requests": [
+        {
+          "fc": 3,
+          "address": 110,
+          "quantity": 1
+        }
+      ],
+      "responses": [
+        [
+          7
+        ]
+      ],
+      "fields": {
+        "status_word": 7,
+        "records:trip": 1
+      }
+    },
+    "reset": "fixture"
+  }
+]

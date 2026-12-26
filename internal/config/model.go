@@ -75,15 +75,24 @@ type DeviceTemplate struct {
 	Scripts          []Script          `json:"scripts"`
 }
 
+type StateRename struct {
+	Script string `json:"script"`
+	From   string `json:"from"`
+	To     string `json:"to"`
+}
+
 type DeviceInstance struct {
-	ID              string     `json:"id"`
-	Name            string     `json:"name"`
-	Enabled         bool       `json:"enabled"`
-	ChannelID       string     `json:"channel_id"`
-	SlaveID         int        `json:"slave_id"`
-	TemplateID      string     `json:"template_id"`
-	TemplateVersion string     `json:"template_version"`
-	Overrides       *Overrides `json:"overrides,omitempty"`
+	StateVersion    int           `json:"state_version,omitempty"`
+	StateRenames    []StateRename `json:"state_renames,omitempty"`
+	PackageVersion  string        `json:"package_version,omitempty"`
+	ID              string        `json:"id"`
+	Name            string        `json:"name"`
+	Enabled         bool          `json:"enabled"`
+	ChannelID       string        `json:"channel_id"`
+	SlaveID         int           `json:"slave_id"`
+	TemplateID      string        `json:"template_id"`
+	TemplateVersion string        `json:"template_version"`
+	Overrides       *Overrides    `json:"overrides,omitempty"`
 }
 
 type Overrides struct {

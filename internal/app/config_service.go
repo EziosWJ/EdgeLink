@@ -97,22 +97,18 @@ func (p *Publisher) publish(ctx context.Context, bundle *config.Bundle, comment 
 	}
 	bundle.Revision = revision
 
-	report, applyErr := p.runtime.ApplyBundle(ctx, bundle)
+	report, applyErr := p.runtime.applyBundle(ctx, bundle, func() error {
+		if err := p.storage.ActivateMigratedRevision(context.WithoutCancel(ctx), revision, old, bundle); err != nil {
+			return fmt.Errorf("%w: activate revision: %v", api.ErrConfigStorage, err)
+		}
+		return nil
+	})
 	if applyErr != nil {
 		if markErr := p.storage.MarkRevisionFailed(context.WithoutCancel(ctx), revision); markErr != nil {
 			p.logger.Error("mark failed revision", "revision", revision, "error", markErr)
 		}
 		p.logger.Error("config publish failed", "revision", revision, "error", applyErr)
 		return api.PublishView{}, applyErr
-	}
-	if err := p.storage.ActivateRevision(context.WithoutCancel(ctx), revision); err != nil {
-		// The runtime already serves the new bundle; compensate to the previous
-		// one so the persisted active revision remains truthful.
-		if _, rollbackErr := p.runtime.ApplyBundle(context.WithoutCancel(ctx), old); rollbackErr != nil {
-			p.logger.Error("compensate after activation failure", "error", rollbackErr)
-		}
-		_ = p.storage.MarkRevisionFailed(context.WithoutCancel(ctx), revision)
-		return api.PublishView{}, fmt.Errorf("%w: activate revision: %v", api.ErrConfigStorage, err)
 	}
 	if draft != nil {
 		payload, err := json.Marshal(bundle)

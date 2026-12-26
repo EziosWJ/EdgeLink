@@ -1,0 +1,12 @@
+{
+  "fixture": "nominal",
+  "blocks": [
+    {
+      "address": 120,
+      "access": "ro",
+      "initial": [
+        26
+      ]
+    }
+  ]
+}

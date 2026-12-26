@@ -18,6 +18,7 @@ const (
 
 	concatHelper = "$concat"
 	keyHelper    = "$tablekey"
+	loopHelper   = "$loop"
 )
 
 func compile(source, name string) (*lua.FunctionProto, error) {
@@ -37,7 +38,7 @@ func compile(source, name string) (*lua.FunctionProto, error) {
 		chunk.SetLastLine(stmts[len(stmts)-1].LastLine())
 	}
 	wrapper := &ast.FunctionExpr{
-		ParList: &ast.ParList{Names: []string{concatHelper, keyHelper}},
+		ParList: &ast.ParList{Names: []string{concatHelper, keyHelper, loopHelper}},
 		Stmts:   []ast.Stmt{&ast.ReturnStmt{Exprs: []ast.Expr{chunk}}},
 	}
 	return lua.Compile([]ast.Stmt{&ast.ReturnStmt{Exprs: []ast.Expr{wrapper}}}, name)
@@ -84,7 +85,7 @@ func newSandbox(proto *lua.FunctionProto) (*lua.LState, *lua.LFunction, error) {
 	wrapper := l.Get(-1)
 	l.Pop(1)
 	if err := l.CallByParam(lua.P{Fn: wrapper, NRet: 1, Protect: true},
-		l.NewFunction(concatStrings), l.NewFunction(tableKey)); err != nil {
+		l.NewFunction(concatStrings), l.NewFunction(tableKey), l.NewFunction(countLoop)); err != nil {
 		l.Close()
 		return nil, nil, err
 	}
@@ -112,20 +113,20 @@ func guardStatements(stmts []ast.Stmt) {
 			guardStatements(s.Stmts)
 		case *ast.WhileStmt:
 			s.Condition = guardExpression(s.Condition)
-			guardStatements(s.Stmts)
+			s.Stmts = guardLoop(s.Stmts, s.Line())
 		case *ast.RepeatStmt:
 			s.Condition = guardExpression(s.Condition)
-			guardStatements(s.Stmts)
+			s.Stmts = guardLoop(s.Stmts, s.Line())
 		case *ast.IfStmt:
 			s.Condition = guardExpression(s.Condition)
 			guardStatements(s.Then)
 			guardStatements(s.Else)
 		case *ast.NumberForStmt:
 			s.Init, s.Limit, s.Step = guardExpression(s.Init), guardExpression(s.Limit), guardExpression(s.Step)
-			guardStatements(s.Stmts)
+			s.Stmts = guardLoop(s.Stmts, s.Line())
 		case *ast.GenericForStmt:
 			guardExpressions(s.Exprs)
-			guardStatements(s.Stmts)
+			s.Stmts = guardLoop(s.Stmts, s.Line())
 		case *ast.FuncDefStmt:
 			s.Name.Func, s.Name.Receiver = guardExpression(s.Name.Func), guardExpression(s.Name.Receiver)
 			guardStatements(s.Func.Stmts)
@@ -344,4 +345,49 @@ func rotateBits(direction int) lua.LGFunction {
 		l.Push(lua.LNumber(bits.RotateLeft32(n, direction*int(count))))
 		return 1
 	}
+}
+
+// ValidateSource applies the same source limits and guards as Runner without
+// constructing a VM or executing the chunk.
+func ValidateSource(source, name string) error {
+	_, err := compile(source, name)
+	return err
+}
+
+// NewBehavior compiles a simulator chunk in a separate VM without business
+// bindings. The caller sets the scenario deadline and owns the returned VM.
+func NewBehavior(source string) (*lua.LState, *lua.LFunction, error) {
+	proto, err := compile(source, "simulator/behavior.lua")
+	if err != nil {
+		return nil, nil, err
+	}
+	l, fn, err := newSandbox(proto)
+	if err == nil {
+		l.SetField(l.GetGlobal("math"), "random", lua.LNil)
+	}
+	return l, fn, err
+}
+
+type loopKey struct{}
+
+func countLoop(l *lua.LState) int {
+	if ctx := l.Context(); ctx != nil {
+		if left, ok := ctx.Value(loopKey{}).(*int); ok {
+			*left--
+			if *left < 0 {
+				l.RaiseError("loop budget exceeded")
+			}
+		}
+	}
+	return 0
+}
+func guardLoop(body []ast.Stmt, line int) []ast.Stmt {
+	guardStatements(body)
+	fn := &ast.IdentExpr{Value: loopHelper}
+	fn.SetLine(line)
+	call := &ast.FuncCallExpr{Func: fn}
+	call.SetLine(line)
+	check := &ast.FuncCallStmt{Expr: call}
+	check.SetLine(line)
+	return append([]ast.Stmt{check}, body...)
 }

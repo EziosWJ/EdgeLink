@@ -30,6 +30,10 @@ type ApplyReport struct {
 // then restarted. A failure compensates every applied step back to the current
 // bundle. The caller must hold no control admissions (see control.BeginPublish).
 func (r *Runtime) ApplyBundle(ctx context.Context, bundle *config.Bundle) (ApplyReport, error) {
+	return r.applyBundle(ctx, bundle, nil)
+}
+
+func (r *Runtime) applyBundle(ctx context.Context, bundle *config.Bundle, activate func() error) (ApplyReport, error) {
 	var report ApplyReport
 	if bundle == nil {
 		return report, errors.New("apply: bundle is required")
@@ -41,6 +45,12 @@ func (r *Runtime) ApplyBundle(ctx context.Context, bundle *config.Bundle) (Apply
 		return report, errors.New("apply: runtime has no current bundle")
 	}
 	plan := config.Diff(old, bundle)
+	finish, err := r.Scripts.Stage(ctx, bundle)
+	if err != nil {
+		return report, fmt.Errorf("apply: prepare scripts: %w", err)
+	}
+	committed := false
+	defer func() { finish(committed) }()
 	report.RulesChanged = plan.RulesChanged
 	report.ScriptsChanged = plan.ScriptsChanged
 	report.ModbusSlaveChanged = plan.ModbusSlaveChanged
@@ -155,7 +165,7 @@ func (r *Runtime) ApplyBundle(ctx context.Context, bundle *config.Bundle) (Apply
 	}
 
 	r.updates.Lock()
-	err := r.Store.Rebind(bundle)
+	err = r.Store.Rebind(bundle)
 	r.updates.Unlock()
 	if err != nil {
 		restoreChannels()
@@ -163,11 +173,6 @@ func (r *Runtime) ApplyBundle(ctx context.Context, bundle *config.Bundle) (Apply
 	}
 	if err := r.Controls.Rebind(bundle); err != nil {
 		return compensate(fmt.Errorf("apply: rebind controls: %w", err))
-	}
-	if plan.ScriptsChanged {
-		if err := r.replaceScripts(bundle); err != nil {
-			return compensate(fmt.Errorf("apply: rebuild scripts: %w", err))
-		}
 	}
 	if plan.RulesChanged {
 		if err := r.replaceRules(bundle); err != nil {
@@ -198,7 +203,13 @@ func (r *Runtime) ApplyBundle(ctx context.Context, bundle *config.Bundle) (Apply
 	if err := ctx.Err(); err != nil {
 		return compensate(err)
 	}
+	if activate != nil {
+		if err = activate(); err != nil {
+			return compensate(err)
+		}
+	}
 	r.bundle.Store(bundle)
+	committed = true
 	return report, nil
 }
 
@@ -235,11 +246,6 @@ func (r *Runtime) compensate(old *config.Bundle, plan config.Plan, previous map[
 	r.updates.Unlock()
 	if err := r.Controls.Rebind(old); err != nil {
 		r.logger.Error("compensation: rebind previous controls failed", "error", err)
-	}
-	if plan.ScriptsChanged {
-		if err := r.replaceScripts(old); err != nil {
-			r.logger.Error("compensation: restore scripts failed", "error", err)
-		}
 	}
 	if plan.RulesChanged {
 		if err := r.replaceRules(old); err != nil {
