@@ -33,6 +33,7 @@ func (b Bundle) Export(redactSecrets ...bool) ([]byte, error) {
 		return nil, errors.New("export config: expected at most one redaction option")
 	}
 	if len(redactSecrets) == 0 || redactSecrets[0] {
+		b.extra = nil // Unknown fields have no redaction policy.
 		b.ForwardTargets = slices.Clone(b.ForwardTargets)
 		for i := range b.ForwardTargets {
 			target := &b.ForwardTargets[i]
@@ -49,7 +50,7 @@ func (b Bundle) Export(redactSecrets ...bool) ([]byte, error) {
 				http.URL = redactURLPassword(http.URL)
 				http.Headers = maps.Clone(http.Headers)
 				for name := range http.Headers {
-					if strings.EqualFold(name, "Authorization") || strings.EqualFold(name, "Proxy-Authorization") {
+					if strings.EqualFold(name, "Authorization") || strings.EqualFold(name, "Proxy-Authorization") || strings.EqualFold(name, "Cookie") || strings.EqualFold(name, "X-API-Key") {
 						http.Headers[name] = "***"
 					}
 				}
@@ -61,6 +62,17 @@ func (b Bundle) Export(redactSecrets ...bool) ([]byte, error) {
 }
 
 func redactURLPassword(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.RawQuery != "" {
+		q := u.Query()
+		for key := range q {
+			switch strings.ToLower(key) {
+			case "token", "access_token", "key", "api_key", "apikey", "password", "secret", "signature", "auth":
+				q.Set(key, "***")
+			}
+		}
+		u.RawQuery = q.Encode()
+		raw = u.String()
+	}
 	// Userinfo is the part preceding the last @ in the authority.
 	schemeEnd := strings.Index(raw, "://")
 	if schemeEnd < 0 {

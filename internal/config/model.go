@@ -4,6 +4,9 @@ package config
 import "encoding/json"
 
 type Bundle struct {
+	extra          *extensions
+	ModbusRTUSlave ModbusRTUSlave   `json:"modbus_rtu_slave,omitzero"`
+	OPCUAServer    OPCUAServer      `json:"opcua_server,omitzero"`
 	SchemaVersion  int              `json:"schema_version"`
 	Revision       int64            `json:"revision"`
 	ExportedAt     string           `json:"exported_at,omitempty"`

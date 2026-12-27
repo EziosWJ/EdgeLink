@@ -100,6 +100,9 @@ func NewHandlerWithOptions(services Services) http.Handler {
 		startedAt: time.Now(), storage: services.Storage, forward: services.Forward,
 	}
 	mux := http.NewServeMux()
+	if reporter, ok := services.Forward.(interface{ ForwardingStatus() any }); ok {
+		mux.HandleFunc("/api/v1/forwarding/status", requireMethod(http.MethodGet, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, reporter.ForwardingStatus()) }))
+	}
 	for pattern, handler := range map[string]http.HandlerFunc{
 		"/api/v1/health":                        q.health,
 		"/api/v1/metrics":                       q.metrics,

@@ -38,12 +38,14 @@ type Stats struct {
 
 // TargetStats describes one target's queue and delivery counters.
 type TargetStats struct {
-	TargetID  string `json:"target_id"`
-	Backlog   int64  `json:"backlog"`
-	Enqueued  uint64 `json:"enqueued_total"`
-	Sent      uint64 `json:"sent_total"`
-	Dropped   uint64 `json:"dropped_total"`
-	LastError string `json:"last_error,omitempty"`
+	Connected          bool   `json:"-"`
+	BacklogUnavailable bool   `json:"-"`
+	TargetID           string `json:"target_id"`
+	Backlog            int64  `json:"backlog"`
+	Enqueued           uint64 `json:"enqueued_total"`
+	Sent               uint64 `json:"sent_total"`
+	Dropped            uint64 `json:"dropped_total"`
+	LastError          string `json:"last_error,omitempty"`
 }
 
 // Manager owns the independent target workers.

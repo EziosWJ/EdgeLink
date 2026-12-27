@@ -122,13 +122,15 @@ func (p *Publisher) publish(ctx context.Context, bundle *config.Bundle, comment 
 	return api.PublishView{
 		Revision: revision, Status: storage.RevisionStatusActive, Comment: comment,
 		Summary: api.ApplySummary{
-			RestartedChannels:  nonNilStrings(report.RestartedChannels),
-			RemovedChannels:    nonNilStrings(report.RemovedChannels),
-			AddedChannels:      nonNilStrings(report.AddedChannels),
-			ForwardTargets:     nonNilStrings(report.ForwardTargets),
-			RulesChanged:       report.RulesChanged,
-			ScriptsChanged:     report.ScriptsChanged,
-			ModbusSlaveChanged: report.ModbusSlaveChanged,
+			RestartedChannels:     nonNilStrings(report.RestartedChannels),
+			RemovedChannels:       nonNilStrings(report.RemovedChannels),
+			AddedChannels:         nonNilStrings(report.AddedChannels),
+			ForwardTargets:        nonNilStrings(report.ForwardTargets),
+			RulesChanged:          report.RulesChanged,
+			ScriptsChanged:        report.ScriptsChanged,
+			ModbusRTUSlaveChanged: report.ModbusRTUSlaveChanged,
+			OPCUAServerChanged:    report.OPCUAServerChanged,
+			ModbusSlaveChanged:    report.ModbusSlaveChanged,
 		},
 	}, nil
 }
@@ -414,6 +416,8 @@ func ApplySummaryFromReport(report ApplyReport) api.ApplySummary {
 		AddedChannels:     nonNilStrings(slices.Clone(report.AddedChannels)),
 		ForwardTargets:    nonNilStrings(slices.Clone(report.ForwardTargets)),
 		RulesChanged:      report.RulesChanged, ScriptsChanged: report.ScriptsChanged,
-		ModbusSlaveChanged: report.ModbusSlaveChanged,
+		ModbusRTUSlaveChanged: report.ModbusRTUSlaveChanged,
+		OPCUAServerChanged:    report.OPCUAServerChanged,
+		ModbusSlaveChanged:    report.ModbusSlaveChanged,
 	}
 }

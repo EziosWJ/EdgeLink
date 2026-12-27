@@ -72,6 +72,7 @@ func (b Bundle) ValidateUpgrade(published *Bundle) []Issue {
 	scripts := v.scripts(b.Scripts, nil, "scripts")
 	v.forward(b.ForwardTargets, scripts)
 	v.slave(b.ModbusSlave)
+	v.forwardingServices(&b)
 	v.quotas(b.System, b.ForwardTargets)
 	return v.issues
 }

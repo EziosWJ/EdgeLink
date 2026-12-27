@@ -49,13 +49,15 @@ type ValidationView struct {
 
 // ApplySummary reports what a publish or rollback changed at runtime.
 type ApplySummary struct {
-	RestartedChannels  []string `json:"restarted_channels"`
-	RemovedChannels    []string `json:"removed_channels"`
-	AddedChannels      []string `json:"added_channels"`
-	ForwardTargets     []string `json:"forward_targets_changed"`
-	RulesChanged       bool     `json:"rules_changed"`
-	ScriptsChanged     bool     `json:"scripts_changed"`
-	ModbusSlaveChanged bool     `json:"modbus_slave_changed"`
+	RestartedChannels     []string `json:"restarted_channels"`
+	RemovedChannels       []string `json:"removed_channels"`
+	AddedChannels         []string `json:"added_channels"`
+	ForwardTargets        []string `json:"forward_targets_changed"`
+	RulesChanged          bool     `json:"rules_changed"`
+	ScriptsChanged        bool     `json:"scripts_changed"`
+	ModbusRTUSlaveChanged bool     `json:"modbus_rtu_slave_changed"`
+	OPCUAServerChanged    bool     `json:"opcua_server_changed"`
+	ModbusSlaveChanged    bool     `json:"modbus_slave_changed"`
 }
 
 // PublishView describes a completed publication.

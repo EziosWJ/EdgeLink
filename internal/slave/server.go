@@ -55,6 +55,7 @@ type Options struct {
 
 // Server serves the configured unit's mapped address space over Modbus TCP.
 type Server struct {
+	monitor    Monitor
 	unitID     uint8
 	listenAddr string
 	store      *point.Store
@@ -198,6 +199,7 @@ func (s *Server) acceptLoop(ctx context.Context, listener net.Listener) {
 			if ctx.Err() != nil || s.isClosed() {
 				return
 			}
+			s.monitor.Record(false, "TCP accept failed", true)
 			s.logger.Warn("modbus slave accept failed", "error", err)
 			return
 		}
@@ -239,24 +241,32 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn) {
 		if ctx.Err() != nil {
 			return
 		}
-		if _, err := io.ReadFull(conn, header); err != nil {
+		if n, err := io.ReadFull(conn, header); err != nil {
+			if n > 0 && !s.isClosed() {
+				s.monitor.Record(false, "truncated MBAP header", false)
+			}
 			return
 		}
 		if binary.BigEndian.Uint16(header[2:4]) != 0 {
+			s.monitor.Record(false, "invalid MBAP header", false)
 			return
 		}
 		length := int(binary.BigEndian.Uint16(header[4:6]))
 		if length < 2 || length > maxMBAPBody {
+			s.monitor.Record(false, "invalid MBAP header", false)
 			return
 		}
 		body := make([]byte, length)
 		if _, err := io.ReadFull(conn, body); err != nil {
+			if !s.isClosed() {
+				s.monitor.Record(false, "truncated TCP request", false)
+			}
 			return
 		}
 		if body[0] != s.unitID {
 			continue
 		}
-		pdu := s.handlePDU(body[1:])
+		pdu := s.respond(body[1:], false)
 		if pdu == nil {
 			continue
 		}
@@ -270,6 +280,9 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn) {
 			return
 		}
 		if _, err := conn.Write(frame); err != nil {
+			if !s.isClosed() {
+				s.monitor.Record(false, "TCP response failed", false)
+			}
 			return
 		}
 	}

@@ -15,13 +15,15 @@ import (
 
 // ApplyReport summarizes the runtime effects of a bundle publication.
 type ApplyReport struct {
-	RestartedChannels  []string
-	RemovedChannels    []string
-	AddedChannels      []string
-	ForwardTargets     []string
-	RulesChanged       bool
-	ScriptsChanged     bool
-	ModbusSlaveChanged bool
+	RestartedChannels     []string
+	RemovedChannels       []string
+	AddedChannels         []string
+	ForwardTargets        []string
+	RulesChanged          bool
+	ScriptsChanged        bool
+	ModbusRTUSlaveChanged bool
+	OPCUAServerChanged    bool
+	ModbusSlaveChanged    bool
 }
 
 // ApplyBundle swaps the runtime to bundle. Unaffected channels keep their
@@ -53,6 +55,8 @@ func (r *Runtime) applyBundle(ctx context.Context, bundle *config.Bundle, activa
 	defer func() { finish(committed) }()
 	report.RulesChanged = plan.RulesChanged
 	report.ScriptsChanged = plan.ScriptsChanged
+	report.ModbusRTUSlaveChanged = plan.ModbusRTUSlaveChanged
+	report.OPCUAServerChanged = plan.OPCUAServerChanged
 	report.ModbusSlaveChanged = plan.ModbusSlaveChanged
 	report.ForwardTargets = append(append(report.ForwardTargets[:0:0], plan.ForwardTargets.Added...),
 		plan.ForwardTargets.Updated...)
@@ -127,6 +131,14 @@ func (r *Runtime) applyBundle(ctx context.Context, bundle *config.Bundle, activa
 		touched[id] = struct{}{}
 	}
 
+	r.stopServices(plan)
+	defer func() {
+		if !committed {
+			if err := r.startServices(old, plan); err != nil {
+				r.logger.Error("restore forwarding services failed", "error", err)
+			}
+		}
+	}()
 	// Open the replacement connections synchronously so that a missing serial
 	// device or unreachable peer fails the publication before state changes.
 	openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -144,21 +156,14 @@ func (r *Runtime) applyBundle(ctx context.Context, bundle *config.Bundle, activa
 		preflighted[id] = cfg.Conn
 	}
 
-	forwardTouched, slaveTouched := false, false
+	forwardTouched := false
 	compensate := func(cause error) (ApplyReport, error) {
 		closePreflight()
-		if slaveTouched {
-			r.stopSlave()
-		}
+		r.stopServices(plan)
 		r.compensate(old, plan, previous, touched)
 		if forwardTouched {
 			if err := r.reconfigureForward(bundle, old); err != nil {
 				r.logger.Error("compensation: restore forwarding failed", "error", err)
-			}
-		}
-		if slaveTouched {
-			if err := r.startSlave(old); err != nil {
-				r.logger.Error("compensation: restore modbus slave failed", "error", err)
 			}
 		}
 		return report, cause
@@ -193,12 +198,8 @@ func (r *Runtime) applyBundle(ctx context.Context, bundle *config.Bundle, activa
 			return compensate(fmt.Errorf("apply: forwarding: %w", err))
 		}
 	}
-	if plan.ModbusSlaveChanged {
-		slaveTouched = true
-		r.stopSlave()
-		if err := r.startSlave(bundle); err != nil {
-			return compensate(fmt.Errorf("apply: modbus slave: %w", err))
-		}
+	if err := r.startServices(bundle, plan); err != nil {
+		return compensate(fmt.Errorf("apply: %w", err))
 	}
 	if err := ctx.Err(); err != nil {
 		return compensate(err)

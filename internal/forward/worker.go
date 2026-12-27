@@ -183,7 +183,17 @@ func (w *targetWorker) stats(ctx context.Context) TargetStats {
 	if err != nil {
 		w.logger.Debug("forward target backlog refresh failed", "target", w.target.ID, "error", err)
 	}
+	connected := false
+	switch a := w.adapter.(type) {
+	case *mqttAdapter:
+		connected = a.client.IsConnectionOpen()
+	case *tcpCustomAdapter:
+		a.mu.Lock()
+		connected = a.conn != nil && !a.closed
+		a.mu.Unlock()
+	}
 	return TargetStats{
+		Connected: connected, BacklogUnavailable: err != nil,
 		TargetID: w.target.ID, Backlog: backlog, Enqueued: w.enqueued.Load(),
 		Sent: w.sent.Load(), Dropped: w.dropped.Load(), LastError: w.lastError(),
 	}
@@ -313,6 +323,7 @@ func (w *targetWorker) publishLatest(latest map[pointKey]point.PointValue) {
 	})
 	if err != nil {
 		w.dropped.Add(1)
+		w.setLastError("payload encoding failed")
 		w.logger.Warn("forward payload encode failed", "target", w.target.ID, "error", err)
 		return
 	}
@@ -322,6 +333,7 @@ func (w *targetWorker) publishLatest(latest map[pointKey]point.PointValue) {
 func (w *targetWorker) enqueue(msgID string, payload []byte, now time.Time) {
 	if len(payload) > w.settings.maxPayloadBytes {
 		w.dropped.Add(1)
+		w.setLastError("payload exceeds max_payload_bytes")
 		w.logger.Warn("forward payload exceeds max_payload_bytes", "target", w.target.ID,
 			"bytes", len(payload), "max_bytes", w.settings.maxPayloadBytes)
 		return
@@ -330,6 +342,7 @@ func (w *targetWorker) enqueue(msgID string, payload []byte, now time.Time) {
 		transformed, err := w.transformer.Transform(w.ctx, w.target.TransformScriptID, payload)
 		if err != nil {
 			w.dropped.Add(1)
+			w.setLastError("payload transformation failed")
 			w.logger.Warn("forward transform failed", "target", w.target.ID,
 				"script", w.target.TransformScriptID, "error", err)
 			return
@@ -337,6 +350,7 @@ func (w *targetWorker) enqueue(msgID string, payload []byte, now time.Time) {
 		payload = transformed
 		if len(payload) > w.settings.maxPayloadBytes {
 			w.dropped.Add(1)
+			w.setLastError("payload exceeds max_payload_bytes")
 			w.logger.Warn("transformed forward payload exceeds max_payload_bytes", "target", w.target.ID,
 				"bytes", len(payload), "max_bytes", w.settings.maxPayloadBytes)
 			return
@@ -345,6 +359,7 @@ func (w *targetWorker) enqueue(msgID string, payload []byte, now time.Time) {
 	if _, err := w.storage.EnqueueForward(w.ctx, w.target.ID, msgID, payload, now); err != nil {
 		if w.ctx.Err() == nil {
 			w.dropped.Add(1)
+			w.setLastError("queue unavailable")
 			w.logger.Warn("forward enqueue failed", "target", w.target.ID, "error", err)
 		}
 		return
@@ -431,20 +446,20 @@ drainLoop:
 					return err
 				}
 				w.dropped.Add(1)
-				w.setLastError(sendErr.Error())
+				w.setLastError(deliveryError(sendErr))
 				w.logger.Warn("forward message dropped after permanent error",
-					"target", w.target.ID, "msg_id", message.MsgID, "error", sendErr)
+					"target", w.target.ID, "msg_id", message.MsgID, "error", deliveryError(sendErr))
 			default:
 				attempts := message.Attempts + 1
 				backoff := w.backoff(message.Attempts)
 				next := time.Now().Add(backoff)
-				if err := w.storage.RetryForward(w.ctx, message.ID, attempts, next, sendErr.Error()); err != nil {
+				if err := w.storage.RetryForward(w.ctx, message.ID, attempts, next, deliveryError(sendErr)); err != nil {
 					return err
 				}
-				w.setLastError(sendErr.Error())
+				w.setLastError(deliveryError(sendErr))
 				w.logger.Warn("forward send failed; backing off", "target", w.target.ID,
 					"msg_id", message.MsgID, "attempts", attempts,
-					"backoff_ms", backoff.Milliseconds(), "error", sendErr)
+					"backoff_ms", backoff.Milliseconds(), "error", deliveryError(sendErr))
 				w.sleep(backoff)
 				// Refetch immediately so the failed row is retried before any
 				// later row and without waiting for the idle poll.
@@ -633,4 +648,18 @@ func newMsgID(now time.Time) string {
 		return fmt.Sprintf("%x-%x", now.UnixNano(), random[:])
 	}
 	return fmt.Sprintf("%x-%x", now.UnixNano(), msgFallback.Add(1))
+}
+
+// Transport errors can contain URLs, headers or response bodies.
+func deliveryError(err error) string {
+	if strings.Contains(err.Error(), "udp_custom payload of") {
+		return "UDP payload exceeds 1400 bytes"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "delivery timeout"
+	}
+	if IsPermanent(err) {
+		return "delivery rejected"
+	}
+	return "delivery failed"
 }

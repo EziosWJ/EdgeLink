@@ -20,13 +20,15 @@ type ChangeSet struct {
 // worker must be restarted because the channel itself or a device on it
 // changed.
 type Plan struct {
-	Channels           ChangeSet `json:"channels"`
-	ForwardTargets     ChangeSet `json:"forward_targets"`
-	RulesChanged       bool      `json:"rules_changed"`
-	ScriptsChanged     bool      `json:"scripts_changed"`
-	ModbusSlaveChanged bool      `json:"modbus_slave_changed"`
-	Devices            ChangeSet `json:"devices"`
-	AffectedChannels   []string  `json:"affected_channels"`
+	Channels              ChangeSet `json:"channels"`
+	ForwardTargets        ChangeSet `json:"forward_targets"`
+	RulesChanged          bool      `json:"rules_changed"`
+	ScriptsChanged        bool      `json:"scripts_changed"`
+	ModbusRTUSlaveChanged bool      `json:"modbus_rtu_slave_changed"`
+	OPCUAServerChanged    bool      `json:"opcua_server_changed"`
+	ModbusSlaveChanged    bool      `json:"modbus_slave_changed"`
+	Devices               ChangeSet `json:"devices"`
+	AffectedChannels      []string  `json:"affected_channels"`
 }
 
 type templateRef struct{ id, version string }
@@ -45,10 +47,16 @@ func Diff(oldBundle, newBundle *Bundle) Plan {
 		newBundle = &empty
 	}
 
+	sharedMapChanged := !reflect.DeepEqual(oldBundle.ModbusSlave.Mappings, newBundle.ModbusSlave.Mappings) ||
+		!reflect.DeepEqual(oldBundle.ModbusSlave.StatusBaseAddress, newBundle.ModbusSlave.StatusBaseAddress)
+	uaSourcesChanged := newBundle.OPCUAServer.Enabled && (!reflect.DeepEqual(oldBundle.Templates, newBundle.Templates) ||
+		!reflect.DeepEqual(oldBundle.Devices, newBundle.Devices))
 	plan := Plan{
-		RulesChanged:       !reflect.DeepEqual(oldBundle.Rules, newBundle.Rules),
-		ScriptsChanged:     !reflect.DeepEqual(oldBundle.Scripts, newBundle.Scripts),
-		ModbusSlaveChanged: !reflect.DeepEqual(oldBundle.ModbusSlave, newBundle.ModbusSlave),
+		RulesChanged:          !reflect.DeepEqual(oldBundle.Rules, newBundle.Rules),
+		ScriptsChanged:        !reflect.DeepEqual(oldBundle.Scripts, newBundle.Scripts),
+		ModbusRTUSlaveChanged: oldBundle.ModbusRTUSlave != newBundle.ModbusRTUSlave || (newBundle.ModbusRTUSlave.Enabled && sharedMapChanged),
+		OPCUAServerChanged:    !reflect.DeepEqual(oldBundle.OPCUAServer, newBundle.OPCUAServer) || uaSourcesChanged,
+		ModbusSlaveChanged:    !reflect.DeepEqual(oldBundle.ModbusSlave, newBundle.ModbusSlave),
 	}
 
 	oldChannels := channelIndex(oldBundle.Channels)

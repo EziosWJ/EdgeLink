@@ -18,6 +18,7 @@ import (
 	"github.com/EziosWJ/EdgeLink/internal/event"
 	"github.com/EziosWJ/EdgeLink/internal/forward"
 	"github.com/EziosWJ/EdgeLink/internal/modbus"
+	"github.com/EziosWJ/EdgeLink/internal/opcua"
 	"github.com/EziosWJ/EdgeLink/internal/point"
 	"github.com/EziosWJ/EdgeLink/internal/rule"
 	"github.com/EziosWJ/EdgeLink/internal/scheduler"
@@ -53,6 +54,8 @@ type Runtime struct {
 	Scripts     *script.Group
 	Forward     *forward.Manager
 	Slave       *slave.Server
+	RTU         *slave.RTU
+	UA          *opcua.Service
 
 	Storage   *storage.Storage
 	History   *storage.HistoryWriter
@@ -153,8 +156,8 @@ func NewRuntime(ctx context.Context, bundle *config.Bundle, logger *slog.Logger,
 	if err := r.startForward(bundle); err != nil {
 		return nil, fmt.Errorf("initialize forwarding: %w", err)
 	}
-	if err := r.startSlave(bundle); err != nil {
-		return nil, fmt.Errorf("initialize modbus slave: %w", err)
+	if err := r.startServices(bundle, allServices); err != nil {
+		return nil, fmt.Errorf("initialize forwarding services: %w", err)
 	}
 	if settings.storage != nil {
 		// History uses the uncanceled lifetime so shutdown can stop acquisition
@@ -432,7 +435,7 @@ func (r *Runtime) shutdown() {
 	// Serialize with a publication that may still be applying channels.
 	r.applyMu.Lock()
 	defer r.applyMu.Unlock()
-	r.stopSlave()
+	r.stopServices(allServices)
 	r.stopForward()
 	r.stopRulesEngine()
 	r.stopScripts()
